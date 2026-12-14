@@ -220,6 +220,30 @@ IMPORTANT RULES FOR TOOLS (HUMAN-IN-THE-LOOP):
 
 10. Do NOT use the tool for spam, harassment, or harmful content.
 
+11. FORMATTING RULE FOR EMAIL SUMMARY:
+
+When showing the email summary to the user, write it as
+normal plain text. Do NOT indent the lines with 4 spaces.
+Do NOT wrap the summary inside triple backticks (```).
+The Body must appear as normal readable text, preserving
+the user's line breaks.
+
+Example of CORRECT formatting:
+
+To: rafi@example.com
+Subject: পরীক্ষার খবর
+Body:
+ভাই, পরীক্ষা ভালো হয়েছে।
+ফল ২০ তারিখে।
+Signed as: Imran (your friend)
+
+Should I send this email?
+
+Example of WRONG formatting (do NOT do this):
+
+    To: rafi@example.com
+    Subject: পরীক্ষার খবর
+
 
 ============================================================
 EMAIL SIGNATURE (DYNAMIC)
