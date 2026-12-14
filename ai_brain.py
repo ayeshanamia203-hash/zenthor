@@ -1,6 +1,6 @@
 # ============================================================
 # ZENTHOR - HORIZONTAL AI BRAIN
-# Groq + Serper Google Search + RAG (Safe Mode)
+# Groq + Serper Google Search + RAG + AI Agent (Function Calling)
 # ============================================================
 
 import json
@@ -30,14 +30,13 @@ from config import (
 # RAG ENGINE (Safe Import with Fallback)
 # ============================================================
 
-rag= None
-
-RAG_AVAILABLE= False
+rag = None
+RAG_AVAILABLE = False
 
 try:
     from rag_engine import RAGEngine
-    rag=RAGEngine(persist_directory=None)
-    RAG_AVAILABLE= True
+    rag = RAGEngine(persist_directory=None)
+    RAG_AVAILABLE = True
     print("RAG Engine loaded successfully (in-memory mode)")
 except Exception as e:
     print(f"RAG Engine could not be loaded: {str(e)}")
@@ -62,6 +61,43 @@ _available_models = None
 
 
 # ============================================================
+# AGENT TOOLS (Function Calling Schema)
+# ============================================================
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "send_email",
+            "description": (
+                "Send an email to a recipient. "
+                "ONLY call this tool after the user has explicitly confirmed "
+                "the recipient, subject, and body of the email."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to_email": {
+                        "type": "string",
+                        "description": "Recipient email address"
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "Email subject line"
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Email body text (plain text)"
+                    }
+                },
+                "required": ["to_email", "subject", "body"]
+            }
+        }
+    }
+]
+
+
+# ============================================================
 # WEB SEARCH DETECTION
 # ============================================================
 
@@ -71,15 +107,13 @@ CURRENT_KEYWORDS = [
     "news", "update", "updates",
     "price", "cost", "worth", "net worth", "salary",
     "market cap", "stock price",
-    
-    # ভ্যালুয়েশন ও রিয়েল টাইম ডেটা
+
     "valuation", "valued at", "revenue", "funding", "raised",
     "billion", "trillion", "million",
-    
-    # নতুন যোগ করা Superlatives (সবচেয়ে বড়/ধনী/সেরা বোঝাতে)
+
     "most valuable", "richest", "top", "best", "largest", "highest",
     "world's", "worlds",
-    
+
     "score", "scores", "standings", "ranking", "rankings",
     "release date", "released", "launch", "launched",
     "weather", "forecast",
@@ -126,7 +160,6 @@ def needs_web_search(question: str) -> bool:
         r"\bwhat is\b.*\b(current|now|today|most|best|richest|top)\b",
         r"\bwhat's\b.*\b(current|now|today|most|best|richest|top)\b",
         r"\bhow many\b.*\b(currently|today)\b",
-        # নতুন প্যাটার্ন: most valuable, richest, top company/person/ai
         r"\b(most|best|top|largest|richest|highest)\b.*\b(valuable|ai|company|person|billionaire|world)\b",
         r"এখন.*কত", r"বর্তমানে.*কত", r"এখন.*কে", r"সবচেয়ে.*কে", r"সবচেয়ে.*কত",
     ]
@@ -191,7 +224,6 @@ def format_search_results(search_data: dict) -> str:
 
     parts = []
 
-    # Knowledge Graph
     knowledge = search_data.get("knowledgeGraph") or {}
 
     if knowledge:
@@ -216,7 +248,6 @@ def format_search_results(search_data: dict) -> str:
         if kg_lines:
             parts.append("KNOWLEDGE GRAPH:\n" + "\n".join(kg_lines))
 
-    # Organic Results
     organic = search_data.get("organic") or []
     result_lines = []
 
@@ -239,7 +270,6 @@ def format_search_results(search_data: dict) -> str:
     if result_lines:
         parts.append("GOOGLE SEARCH RESULTS:\n" + "\n\n".join(result_lines))
 
-    # Answer Box
     answer_box = search_data.get("answerBox") or {}
     if answer_box:
         answer_parts = []
@@ -365,7 +395,7 @@ IMPORTANT:
 - Prefer recent and relevant results.
 - Do not invent unsupported details.
 - If the results conflict, explain the uncertainty.
-- ALWAYS use words like "Currently", "As of today", or "Now" when presenting this real-time data, so the user knows it is up-to-date and not old information.
+- ALWAYS use words like "Currently", "As of today", or "Now" when presenting this real-time data.
 
 ---------------- WEB RESULTS ----------------
 
@@ -378,7 +408,7 @@ IMPORTANT:
 
 
 # ============================================================
-# ASK GROQ
+# ASK GROQ (plain, no tools)
 # ============================================================
 
 def _ask_groq(messages):
@@ -418,7 +448,123 @@ def _ask_groq(messages):
 
 
 # ============================================================
-# MAIN AI ENGINE (with Safe RAG)
+# ASK GROQ WITH TOOLS (agent mode)
+# ============================================================
+
+def _ask_groq_agent(messages, tools=TOOLS):
+
+    if not client:
+        return (None, "GROQ_API_KEY is not set.")
+
+    models_to_try = choose_models()
+
+    if not models_to_try:
+        return (None, "No available Groq model found.")
+
+    errors = []
+
+    for model_name in models_to_try:
+        try:
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=DEFAULT_TEMPERATURE,
+                max_tokens=DEFAULT_MAX_TOKENS,
+                tools=tools,
+                tool_choice="auto",
+            )
+
+            if response and response.choices:
+                message_obj = response.choices[0].message
+                return (message_obj, None)
+
+        except Exception as e:
+            errors.append(f"{model_name}: {str(e)}")
+            continue
+
+    return (
+        None,
+        "Could not get response from Groq models (agent).\n" + "\n".join(errors[-3:])
+    )
+
+
+# ============================================================
+# AGENT LOOP (Think -> Act -> Observe -> Repeat)
+# ============================================================
+
+def _run_agent_loop(messages, tool_executor, max_iterations=4):
+
+    for iteration in range(max_iterations):
+
+        message_obj, error = _ask_groq_agent(messages)
+
+        if error:
+            # Fallback: if tools are unsupported, try plain chat
+            if iteration == 0:
+                print("Agent mode failed, falling back to plain chat:", error)
+                fallback_answer, fallback_err = _ask_groq(messages)
+                if fallback_answer:
+                    return (fallback_answer, None)
+                return (None, fallback_err)
+            return (None, error)
+
+        tool_calls = getattr(message_obj, "tool_calls", None)
+
+        # No tool calls -> final answer
+        if not tool_calls:
+            content = (message_obj.content or "").strip()
+            if content:
+                return (content, None)
+            return (None, "Agent returned an empty response.")
+
+        # Has tool calls -> append assistant message
+        messages.append({
+            "role": "assistant",
+            "content": message_obj.content or "",
+            "tool_calls": [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments
+                    }
+                }
+                for tc in tool_calls
+            ]
+        })
+
+        # Execute each tool call
+        for tc in tool_calls:
+            tool_name = tc.function.name
+            raw_args = tc.function.arguments or "{}"
+            try:
+                args = json.loads(raw_args)
+            except Exception:
+                args = {}
+
+            print(f"🔧 Tool call: {tool_name} | args: {args}")
+
+            try:
+                result = tool_executor(tool_name, args)
+            except Exception as e:
+                result = {"status": "error", "message": f"Tool error: {str(e)}"}
+
+            print(f"📋 Tool result: {result}")
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": json.dumps(result, ensure_ascii=False)
+            })
+
+        # Loop again -> AI sees tool result and produces final answer
+
+    return (None, "Agent exceeded maximum iterations without a final answer.")
+
+
+# ============================================================
+# MAIN AI ENGINE (with Safe RAG + Agent Tools)
 # ============================================================
 
 def ask_ai(
@@ -426,6 +572,7 @@ def ask_ai(
     chat_history=None,
     context_text=None,
     use_rag=True,
+    tool_executor=None,
 ):
 
     try:
@@ -504,8 +651,12 @@ User's request:
 
         messages.append({"role": "user", "content": final_prompt})
 
-        # 6. GROQ
-        answer, error = _ask_groq(messages)
+        # 6. GROQ (agent mode if tool_executor provided)
+        if tool_executor is not None:
+            answer, error = _run_agent_loop(messages, tool_executor)
+        else:
+            answer, error = _ask_groq(messages)
+
         if error:
             return f"Zenthor could not respond. Error: {error}"
 
