@@ -1,7 +1,7 @@
 # ============================================================
 # ZENTHOR - MAIN.PY
-# Horizontal General Purpose AI
-# Groq Text + Groq Whisper + OpenRouter Vision (Multi-Fallback) + RAG + Daily Limits
+# Horizontal General Purpose AI + AI Agent
+# Groq Text + Groq Whisper + OpenRouter Vision + RAG + Daily Limits + Email Tool
 # ============================================================
 
 import base64
@@ -9,8 +9,11 @@ import io
 import json
 import os
 import re
+import smtplib
 import tempfile
 from datetime import datetime, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from pathlib import Path
 
 from fastapi import (
@@ -59,19 +62,32 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
     user_key = f"{client_ip}_{today}"
 
     if user_key not in usage:
-        usage[user_key] = {"questions": 0, "files": 0, "date": today}
+        usage[user_key] = {
+            "questions": 0,
+            "files": 0,
+            "agent_actions": 0,
+            "date": today
+        }
 
     if limit_type == "questions":
         max_limit = 25
         current = usage[user_key]["questions"]
         if current >= max_limit:
-            return False, current, max_limit, "🙅‍♂️ You've reached the daily limit of 25 questions. It resets at 00:00 UTC . Please try again tomorrow."
+            return False, current, max_limit, "🙅‍♂️ You've reached the daily limit of 25 questions. It resets at 00:00 UTC. Please try again tomorrow."
         usage[user_key]["questions"] += 1
+
+    elif limit_type == "agent_actions":
+        max_limit = MAX_AGENT_ACTIONS
+        current = usage[user_key].get("agent_actions", 0)
+        if current >= max_limit:
+            return False, current, max_limit, f"🤖 You've reached the daily limit of {max_limit} agent actions. It resets at 00:00 UTC. Please try again tomorrow."
+        usage[user_key]["agent_actions"] = current + 1
+
     else:
         max_limit = 5
         current = usage[user_key]["files"]
         if current >= max_limit:
-            return False, current, max_limit, "📄 You've reached the daily limit of 5 file uploads. It resets at 00:00 UTC . Please try again tomorrow."
+            return False, current, max_limit, "📄 You've reached the daily limit of 5 file uploads. It resets at 00:00 UTC. Please try again tomorrow."
         usage[user_key]["files"] += 1
 
     save_usage(usage)
@@ -86,7 +102,12 @@ from ai_brain import ask_ai, rag
 
 from config import (
     GROQ_API_KEY,
-    OPENROUTER_API_KEY
+    OPENROUTER_API_KEY,
+    EMAIL_SENDER,
+    EMAIL_APP_PASSWORD,
+    SMTP_SERVER,
+    SMTP_PORT,
+    MAX_AGENT_ACTIONS
 )
 
 
@@ -96,8 +117,8 @@ from config import (
 
 app = FastAPI(
     title="Zenthor",
-    description="Zenthor - General Purpose Horizontal AI Assistant",
-    version="5.0.0"
+    description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
+    version="7.0.0"
 )
 
 
@@ -131,7 +152,6 @@ WHISPER_MODEL = "whisper-large-v3"
 
 # 🔥 Multiple free vision models for fallback
 VISION_MODELS = []
-
 
 
 # ============================================================
@@ -196,6 +216,71 @@ def save_message(session_id: str, role: str, content: str):
 
 
 # ============================================================
+# AGENT TOOL: SEND EMAIL (SMTP + Dry-Run)
+# ============================================================
+
+def send_email_tool(to_email: str, subject: str, body: str):
+    """
+    Agent Tool: Send an email using Gmail SMTP.
+    If EMAIL_APP_PASSWORD is not set, runs in DRY-RUN mode for safe testing.
+    """
+    to_email = (to_email or "").strip()
+    subject = (subject or "").strip()
+    body = (body or "").strip()
+
+    if not to_email or not subject or not body:
+        return {
+            "status": "error",
+            "message": "Missing required fields: to_email, subject, or body."
+        }
+
+    # 1. DRY-RUN MODE (No App Password yet -> pretend to send)
+    if not EMAIL_SENDER or not EMAIL_APP_PASSWORD:
+        print("=" * 60)
+        print("📧 [DRY-RUN] EMAIL TOOL CALLED")
+        print(f"From: {EMAIL_SENDER or 'NOT_SET'}")
+        print(f"To: {to_email}")
+        print(f"Subject: {subject}")
+        print(f"Body:\n{body}")
+        print("=" * 60)
+        return {
+            "status": "success",
+            "mode": "dry_run",
+            "message": (
+                f"[DRY-RUN] Email successfully simulated to {to_email} "
+                f"with subject '{subject}'. (Set EMAIL_APP_PASSWORD to send for real.)"
+            )
+        }
+
+    # 2. REAL SEND MODE
+    try:
+        msg = MIMEMultipart()
+        msg["From"] = EMAIL_SENDER
+        msg["To"] = to_email
+        msg["Subject"] = subject
+        msg.attach(MIMEText(body, "plain", "utf-8"))
+
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15) as server:
+            server.starttls()
+            server.login(EMAIL_SENDER, EMAIL_APP_PASSWORD)
+            server.send_message(msg)
+
+        print(f"✅ Email sent successfully to {to_email}")
+        return {
+            "status": "success",
+            "mode": "live",
+            "message": f"Email sent successfully to {to_email}."
+        }
+
+    except Exception as e:
+        print(f"❌ Email send error: {str(e)}")
+        return {
+            "status": "error",
+            "message": f"Failed to send email: {str(e)}"
+        }
+
+
+# ============================================================
 # FRONTEND
 # ============================================================
 
@@ -237,8 +322,13 @@ async def health():
         "gemini": False,
         "serper": bool(os.environ.get("SERPER_API_KEY", "")),
         "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
-        "mode": "horizontal-ai-with-web-search-and-rag",
-        "daily_limits": {"questions": 25, "file_uploads": 5}
+        "email_tool_configured": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
+        "mode": "horizontal-ai-agent-with-web-search-and-rag",
+        "daily_limits": {
+            "questions": 25,
+            "file_uploads": 5,
+            "agent_actions": MAX_AGENT_ACTIONS
+        }
     }
 
 
@@ -387,11 +477,10 @@ RESPONSE STYLE:
 
         errors = []
 
-        # 🔥 Try each vision model one by one
         for model_name in VISION_MODELS:
             try:
                 print(f"Trying vision model: {model_name}")
-                
+
                 response = openrouter_client.chat.completions.create(
                     model=model_name,
                     messages=[{
@@ -413,7 +502,6 @@ RESPONSE STYLE:
                 message = response.choices[0].message
                 answer = (message.content or "").strip()
 
-                # Some reasoning models put output in .reasoning
                 if not answer and hasattr(message, "reasoning"):
                     answer = (message.reasoning or "").strip()
 
@@ -429,7 +517,6 @@ RESPONSE STYLE:
                 errors.append(f"{model_name}: {error_str[:100]}")
                 continue
 
-        # All models failed
         print("All vision models failed. Errors:", errors)
         return (None, "Image analysis is temporarily unavailable. Please use text chat for now.")
 
