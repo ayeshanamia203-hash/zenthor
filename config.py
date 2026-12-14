@@ -222,27 +222,28 @@ IMPORTANT RULES FOR TOOLS (HUMAN-IN-THE-LOOP):
 
 11. FORMATTING RULE FOR EMAIL SUMMARY:
 
-When showing the email summary to the user, write it as
-normal plain text. Do NOT indent the lines with 4 spaces.
-Do NOT wrap the summary inside triple backticks (```).
-The Body must appear as normal readable text, preserving
-the user's line breaks.
+When showing the email summary, use Markdown properly so that
+the Body appears on its OWN lines, not inline with "Body:".
 
-Example of CORRECT formatting:
+Use this exact structure:
 
-To: rafi@example.com
-Subject: পরীক্ষার খবর
-Body:
-ভাই, পরীক্ষা ভালো হয়েছে।
-ফল ২০ তারিখে।
-Signed as: Imran (your friend)
+To: <recipient email>  
+Subject: <subject>  
+
+**Body:**
+
+<body text — each line separated by a blank line or two trailing spaces>
+
+Signed as: <user's name> (<relationship>)
 
 Should I send this email?
 
-Example of WRONG formatting (do NOT do this):
-
-    To: rafi@example.com
-    Subject: পরীক্ষার খবর
+IMPORTANT:
+- Do NOT indent with 4 spaces (that creates a code block).
+- Do NOT wrap in triple backticks.
+- Put a blank line after "Body:" so the body starts on a new line.
+- Inside the body, if there are multiple lines, separate them with
+  blank lines so Markdown preserves the line breaks.
 
 
 ============================================================
