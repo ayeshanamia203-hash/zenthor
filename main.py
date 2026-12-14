@@ -542,6 +542,21 @@ async def chat_endpoint(
         history = get_session_history(session_id)
         client_ip = request.client.host if request.client else "0.0.0.0"
 
+        # ====================================================
+        # AGENT TOOL EXECUTOR
+        # ====================================================
+        def _exec_tool(tool_name, arguments):
+            if tool_name == "send_email":
+                is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
+                if not is_ok:
+                    return {"status": "error", "message": err_msg}
+                return send_email_tool(
+                    to_email=arguments.get("to_email", ""),
+                    subject=arguments.get("subject", ""),
+                    body=arguments.get("body", "")
+                )
+            return {"status": "error", "message": f"Unknown tool: {tool_name}"}
+
         # Check question limit
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
@@ -593,7 +608,8 @@ async def chat_endpoint(
                 response = ask_ai(
                     user_question=user_question,
                     chat_history=history,
-                    context_text=document_context
+                    context_text=document_context,
+                    tool_executor=_exec_tool,
                 )
                 response = clean_ai_response(response)
 
@@ -626,7 +642,11 @@ async def chat_endpoint(
         if subject:
             contextual_question += f"\n[Optional subject context: {subject}]"
 
-        response = ask_ai(user_question=contextual_question, chat_history=history)
+        response = ask_ai(
+            user_question=contextual_question,
+            chat_history=history,
+            tool_executor=_exec_tool,
+        )
         response = clean_ai_response(response)
 
         save_message(session_id, "user", question)
