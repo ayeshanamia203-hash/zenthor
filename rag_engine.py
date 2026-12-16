@@ -86,11 +86,9 @@ class RAGEngine:
 
             matched = q_tokens & ch["tokens"]
             if not matched:
-                continue  # 🔥 FIX: never return zero-score chunks
+                continue  # never return zero-score chunks
 
-            # simple relevance score
             score = len(matched)
-            # filename bonus
             fname = str(ch["metadata"].get("filename", "")).lower()
             if fname and (q_tokens & _tokenize(fname)):
                 score += 1
