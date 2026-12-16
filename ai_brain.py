@@ -1,5 +1,5 @@
 # ============================================================
-# ZENTHOR - HORIZONTAL AI BRAIN (FIXED v7.1)
+# ZENTHOR - HORIZONTAL AI BRAIN (v7.1)
 # Groq + Serper Google Search + RAG + Safe Function Calling
 # ============================================================
 
@@ -98,11 +98,10 @@ TOOLS = [
 
 
 # ============================================================
-# WEB SEARCH DETECTION (Tighter to reduce unnecessary search)
+# WEB SEARCH DETECTION
 # ============================================================
 
 CURRENT_KEYWORDS = [
-    # English time-sensitive
     "latest", "today", "current", "currently", "now", "recent", "newest",
     "this week", "this month", "this year", "right now",
     "news", "update", "updates",
@@ -114,7 +113,6 @@ CURRENT_KEYWORDS = [
     "weather", "forecast",
     "president", "prime minister", "election",
 
-    # Bangla time-sensitive
     "আজ", "এখন", "বর্তমান", "বর্তমানে", "সর্বশেষ", "সাম্প্রতিক",
     "নতুন খবর", "খবর", "আপডেট", "দাম", "মূল্য",
     "বেতন", "সম্পদ", "নেট ওয়ার্থ", "স্কোর", "র‍্যাংক", "র‌্যাংক",
@@ -212,7 +210,7 @@ def google_search(query: str) -> Optional[dict]:
 
 
 # ============================================================
-# FORMAT SEARCH RESULTS (with numbered sources for citation)
+# FORMAT SEARCH RESULTS
 # ============================================================
 
 def format_search_results(search_data: dict) -> str:
@@ -278,7 +276,7 @@ def format_search_results(search_data: dict) -> str:
 
 
 # ============================================================
-# MODEL SELECTION (restricted fallback to strong text models)
+# MODEL SELECTION
 # ============================================================
 
 def get_available_models():
@@ -314,7 +312,6 @@ def choose_models():
         selected = [m for m in preferred if m in available_set]
         if selected:
             return selected
-        # Only use strong text models from available, avoid tiny/random models
         strong_fallbacks = [
             m for m in available
             if any(x in m for x in ("gpt-oss", "llama-3.3", "llama-3.1-70b"))
@@ -406,7 +403,7 @@ def _ask_groq(messages, temperature=DEFAULT_TEMPERATURE):
 
 
 # ============================================================
-# ASK GROQ WITH TOOLS (agent mode)
+# ASK GROQ WITH TOOLS
 # ============================================================
 
 def _ask_groq_agent(messages, tools=TOOLS, temperature=FACTUAL_TEMPERATURE):
@@ -438,14 +435,13 @@ def _ask_groq_agent(messages, tools=TOOLS, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
-# AGENT LOOP (Think -> Act -> Observe -> Repeat)
+# AGENT LOOP
 # ============================================================
 
 def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE):
     max_iterations = MAX_AGENT_ITERATIONS or 4
 
     for iteration in range(max_iterations):
-        # After a tool result, use factual temperature for reliable finalization
         temp = FACTUAL_TEMPERATURE if iteration > 0 else base_temperature
 
         message_obj, error = _ask_groq_agent(messages, tools=TOOLS, temperature=temp)
@@ -540,7 +536,7 @@ def ask_ai(
             else:
                 print("WEB SEARCH FAILED")
 
-        # 2. RAG (only when no explicit document context_text is already provided)
+        # 2. RAG
         rag_context = ""
         if RAG_AVAILABLE and use_rag and not context_text and rag is not None:
             try:
@@ -549,7 +545,6 @@ def ask_ai(
                     rag_context = rag_docs
                     print("RAG SEARCH SUCCESS")
             except TypeError:
-                # Backward compatibility with older RAGEngine
                 try:
                     rag_docs = rag.get_context(final_question, top_k=4)
                     if rag_docs:
@@ -560,13 +555,12 @@ def ask_ai(
                 print(f"RAG SEARCH ERROR: {str(e)}")
 
         # 3. DYNAMIC TEMPERATURE
-        # Factual when search/RAG/document context is present or email action
         if web_context or rag_context or context_text or looks_like_email_action(final_question):
             base_temperature = FACTUAL_TEMPERATURE
         else:
             base_temperature = DEFAULT_TEMPERATURE
 
-        # 4. BUILD SYSTEM PROMPT
+        # 4. SYSTEM PROMPT
         system_prompt = build_system_prompt(web_context)
         messages = [{"role": "system", "content": system_prompt}]
 
@@ -582,7 +576,7 @@ def ask_ai(
                     continue
                 messages.append({"role": role, "content": str(content)})
 
-        # 6. BUILD USER QUERY
+        # 6. USER QUERY
         final_prompt = final_question
         if context_text:
             final_prompt = f"""
@@ -609,7 +603,7 @@ User's request:
 
         messages.append({"role": "user", "content": final_prompt})
 
-        # 7. CALL GROQ (agent mode if tool_executor provided)
+        # 7. CALL GROQ
         if tool_executor is not None:
             answer, error = _run_agent_loop(
                 messages,
