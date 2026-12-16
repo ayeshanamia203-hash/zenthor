@@ -1,6 +1,7 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (FIXED v7.1)
-# Groq Text + Whisper + OpenRouter Vision + RAG + Limits + Safe Email Agent
+# ZENTHOR - MAIN.PY (v7.2)
+# Groq Text + Whisper + OpenRouter Vision + RAG + Limits
+# Safe Email Agent: Resend -> Brevo -> Gmail SMTP -> Dry-run
 # ============================================================
 
 import asyncio
@@ -14,6 +15,8 @@ import smtplib
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -40,6 +43,11 @@ from config import (
     WHISPER_MODEL,
     FALLBACK_GROQ_MODEL,
     TITLE_TEMPERATURE,
+    RESEND_API_KEY,
+    RESEND_FROM_EMAIL,
+    BREVO_API_KEY,
+    BREVO_FROM_EMAIL,
+    BREVO_FROM_NAME,
 )
 
 from ai_brain import ask_ai, rag
@@ -103,7 +111,7 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
                 return False, current, max_limit, f"🤖 You've reached the daily limit of {max_limit} agent actions. It resets at 00:00 UTC. Please try again tomorrow."
             usage[user_key]["agent_actions"] = current + 1
 
-        else:  # files
+        else:
             max_limit = 5
             current = usage[user_key]["files"]
             if current >= max_limit:
@@ -121,7 +129,7 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.1.0",
+    version="7.2.0",
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -134,7 +142,6 @@ openrouter_client = (
 
 TITLE_MODEL = FALLBACK_GROQ_MODEL or "openai/gpt-oss-20b"
 
-# In-memory chat history + pending email proposals
 chat_sessions = {}
 pending_emails = {}
 _pending_lock = threading.Lock()
@@ -197,34 +204,125 @@ async def call_ask_ai(**kwargs):
 
 
 # ============================================================
-# EMAIL TOOL + SERVER-SIDE APPROVAL GATE
+# EMAIL PROVIDERS
+# Priority: Resend (HTTP) -> Brevo (HTTP) -> Gmail SMTP -> Dry-run
 # ============================================================
 
-def send_email_tool(to_email: str, subject: str, body: str):
-    to_email = (to_email or "").strip()
-    subject = (subject or "").strip()
-    body = (body or "").strip()
+def _send_via_resend(to_email: str, subject: str, body: str):
+    if not RESEND_API_KEY:
+        return None
 
-    if not to_email or not subject or not body:
-        return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
+    payload = {
+        "from": RESEND_FROM_EMAIL or "Zenthor <onboarding@resend.dev>",
+        "to": [to_email],
+        "subject": subject,
+        "text": body,
+    }
 
-    # Dry-run mode when credentials are missing
-    if not EMAIL_SENDER or not EMAIL_APP_PASSWORD:
-        print("=" * 60)
-        print("📧 [DRY-RUN] EMAIL TOOL CALLED")
-        print(f"From: {EMAIL_SENDER or 'NOT_SET'}")
-        print(f"To: {to_email}")
-        print(f"Subject: {subject}")
-        print(f"Body:\n{body}")
-        print("=" * 60)
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw) if raw else {}
+            print(f"✅ Resend: email sent to {to_email} (id={data.get('id')})")
+            return {
+                "status": "success",
+                "mode": "live",
+                "provider": "resend",
+                "message": f"Email sent successfully to {to_email}.",
+                "id": data.get("id"),
+            }
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        print(f"❌ Resend HTTP {e.code}: {err_body}")
         return {
-            "status": "success",
-            "mode": "dry_run",
-            "message": (
-                f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
-                f"(Set EMAIL_APP_PASSWORD to send for real.)"
-            ),
+            "status": "error",
+            "provider": "resend",
+            "message": f"Resend failed ({e.code}): {err_body}",
         }
+    except Exception as e:
+        print(f"❌ Resend error: {e}")
+        return {
+            "status": "error",
+            "provider": "resend",
+            "message": f"Resend failed: {str(e)}",
+        }
+
+
+def _send_via_brevo(to_email: str, subject: str, body: str):
+    if not BREVO_API_KEY or not BREVO_FROM_EMAIL:
+        return None
+
+    payload = {
+        "sender": {
+            "email": BREVO_FROM_EMAIL,
+            "name": BREVO_FROM_NAME or "Zenthor",
+        },
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": body,
+    }
+
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "api-key": BREVO_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw) if raw else {}
+            print(f"✅ Brevo: email sent to {to_email} (id={data.get('messageId')})")
+            return {
+                "status": "success",
+                "mode": "live",
+                "provider": "brevo",
+                "message": f"Email sent successfully to {to_email}.",
+                "id": data.get("messageId"),
+            }
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        print(f"❌ Brevo HTTP {e.code}: {err_body}")
+        return {
+            "status": "error",
+            "provider": "brevo",
+            "message": f"Brevo failed ({e.code}): {err_body}",
+        }
+    except Exception as e:
+        print(f"❌ Brevo error: {e}")
+        return {
+            "status": "error",
+            "provider": "brevo",
+            "message": f"Brevo failed: {str(e)}",
+        }
+
+
+def _send_via_gmail_smtp(to_email: str, subject: str, body: str):
+    if not EMAIL_SENDER or not EMAIL_APP_PASSWORD:
+        return None
 
     try:
         msg = MIMEMultipart()
@@ -238,13 +336,84 @@ def send_email_tool(to_email: str, subject: str, body: str):
             server.login(EMAIL_SENDER, EMAIL_APP_PASSWORD)
             server.send_message(msg)
 
-        print(f"✅ Email sent successfully to {to_email}")
-        return {"status": "success", "mode": "live", "message": f"Email sent successfully to {to_email}."}
-
+        print(f"✅ Gmail SMTP: email sent to {to_email}")
+        return {
+            "status": "success",
+            "mode": "live",
+            "provider": "gmail_smtp",
+            "message": f"Email sent successfully to {to_email}.",
+        }
     except Exception as e:
-        print(f"❌ Email send error: {str(e)}")
-        return {"status": "error", "message": f"Failed to send email: {str(e)}"}
+        print(f"❌ Gmail SMTP error: {e}")
+        return {
+            "status": "error",
+            "provider": "gmail_smtp",
+            "message": f"Gmail SMTP failed: {str(e)}",
+        }
 
+
+def send_email_tool(to_email: str, subject: str, body: str):
+    to_email = (to_email or "").strip()
+    subject = (subject or "").strip()
+    body = (body or "").strip()
+
+    if not to_email or not subject or not body:
+        return {
+            "status": "error",
+            "message": "Missing required fields: to_email, subject, or body.",
+        }
+
+    errors = []
+
+    # 1) Resend
+    result = _send_via_resend(to_email, subject, body)
+    if result:
+        if result.get("status") == "success":
+            return result
+        errors.append(result.get("message", "Resend failed"))
+
+    # 2) Brevo
+    result = _send_via_brevo(to_email, subject, body)
+    if result:
+        if result.get("status") == "success":
+            return result
+        errors.append(result.get("message", "Brevo failed"))
+
+    # 3) Gmail SMTP
+    result = _send_via_gmail_smtp(to_email, subject, body)
+    if result:
+        if result.get("status") == "success":
+            return result
+        errors.append(result.get("message", "Gmail SMTP failed"))
+
+    # 4) Dry-run if nothing configured
+    if not errors:
+        print("=" * 60)
+        print("📧 [DRY-RUN] EMAIL TOOL CALLED (no provider configured)")
+        print(f"From: {EMAIL_SENDER or 'NOT_SET'}")
+        print(f"To: {to_email}")
+        print(f"Subject: {subject}")
+        print(f"Body:\n{body}")
+        print("=" * 60)
+        return {
+            "status": "success",
+            "mode": "dry_run",
+            "provider": "dry_run",
+            "message": (
+                f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
+                f"Configure BREVO_API_KEY or RESEND_API_KEY to send for real."
+            ),
+        }
+
+    return {
+        "status": "error",
+        "message": "All email providers failed. " + " | ".join(errors[-3:]),
+    }
+
+
+# ============================================================
+# SERVER-SIDE APPROVAL GATE
+# ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
     to_email = (args.get("to_email") or "").strip()
@@ -368,13 +537,22 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.1.0",
+        "version": "7.2.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
         "serper": bool(os.environ.get("SERPER_API_KEY", "")),
         "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
-        "email_tool_configured": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
+        "email_tool_configured": bool(
+            RESEND_API_KEY
+            or (BREVO_API_KEY and BREVO_FROM_EMAIL)
+            or (EMAIL_SENDER and EMAIL_APP_PASSWORD)
+        ),
+        "email_providers": {
+            "resend": bool(RESEND_API_KEY),
+            "brevo": bool(BREVO_API_KEY and BREVO_FROM_EMAIL),
+            "gmail_smtp": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
+        },
         "email_approval_gate": True,
         "daily_limits": {
             "questions": 25,
@@ -496,7 +674,7 @@ def create_fallback_title(prompt):
 
 
 # ============================================================
-# VISION ANALYSIS (sync helper, run in thread)
+# VISION ANALYSIS
 # ============================================================
 
 def analyze_image_sync(question: str, image_bytes: bytes, mime_type: str):
@@ -588,15 +766,11 @@ async def chat_endpoint(
 
         history = get_session_history(session_id)
 
-        # ----------------------------------------------------
         # 1) PENDING EMAIL CONFIRMATION / CANCELLATION
-        #    (Handled BEFORE normal question limit consumption)
-        # ----------------------------------------------------
         if not has_file:
             pending = get_pending_email(session_id)
             if pending:
                 if is_confirmation(question):
-                    # Consume agent action quota only when actually sending
                     is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
                     if not is_ok:
                         return {"status": "error", "message": err_msg, "is_limit_error": True}
@@ -628,9 +802,7 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-        # ----------------------------------------------------
-        # 2) VALIDATE FILE TYPE BEFORE CONSUMING QUOTA
-        # ----------------------------------------------------
+        # 2) VALIDATE FILE TYPE BEFORE QUOTA
         filename_lower = ""
         file_is_pdf = False
         file_is_image = False
@@ -642,9 +814,7 @@ async def chat_endpoint(
             if not file_is_pdf and not file_is_image:
                 return {"status": "error", "message": "Unsupported file type."}
 
-        # ----------------------------------------------------
         # 3) QUESTION LIMIT
-        # ----------------------------------------------------
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
             return {
@@ -655,9 +825,7 @@ async def chat_endpoint(
                 "is_limit_error": True,
             }
 
-        # ----------------------------------------------------
-        # 4) FILE UPLOAD LIMIT + HANDLING
-        # ----------------------------------------------------
+        # 4) FILE HANDLING
         if has_file:
             is_allowed_file, current_f, max_f, f_error = check_and_increment_usage(client_ip, "files")
             if not is_allowed_file:
@@ -671,7 +839,7 @@ async def chat_endpoint(
 
             file_contents = await file.read()
 
-            # ---------------- PDF ----------------
+            # PDF
             if file_is_pdf:
                 extracted_text = extract_pdf_text(file_contents)
                 if not extracted_text or extracted_text.startswith("Unable to extract"):
@@ -690,16 +858,12 @@ async def chat_endpoint(
                         )
                         retrieval_query = question or "summarize this document"
                         try:
-                            rag_context = rag.get_context(
-                                retrieval_query, top_k=4, user_id=session_id
-                            )
+                            rag_context = rag.get_context(retrieval_query, top_k=4, user_id=session_id)
                         except TypeError:
-                            # Backward compatibility with older RAGEngine
                             rag_context = rag.get_context(retrieval_query, top_k=4)
                     except Exception as e:
                         print(f"RAG Error: {str(e)}")
 
-                # Fallback: if no chunks matched, pass a short excerpt
                 if not rag_context:
                     rag_context = extracted_text[:6000]
 
@@ -726,7 +890,7 @@ async def chat_endpoint(
                 save_message(session_id, "assistant", response)
                 return {"status": "success", "question": user_question, "response": response}
 
-            # ---------------- IMAGE ----------------
+            # IMAGE
             if file_is_image:
                 user_question = question or "What is shown in this image?"
                 image_response, error = await asyncio.to_thread(
@@ -741,9 +905,7 @@ async def chat_endpoint(
 
             return {"status": "error", "message": "Unsupported file type."}
 
-        # ----------------------------------------------------
         # 5) NORMAL TEXT CHAT
-        # ----------------------------------------------------
         contextual_question = question
         if grade:
             contextual_question += f"\n\n[Optional user context: {grade}]"
@@ -773,7 +935,6 @@ async def chat_endpoint(
 
 def _exec_tool(tool_name: str, arguments: dict, session_id: str):
     if tool_name == "send_email":
-        # NEVER send directly. Only stage a pending proposal.
         return stage_email_proposal(session_id, arguments or {})
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
 
