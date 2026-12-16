@@ -1,104 +1,30 @@
 # ============================================================
-# ZENTHOR - MAIN.PY
-# Horizontal General Purpose AI + AI Agent
-# Groq Text + Groq Whisper + OpenRouter Vision + RAG + Daily Limits + Email Tool
+# ZENTHOR - MAIN.PY (FIXED v7.1)
+# Groq Text + Whisper + OpenRouter Vision + RAG + Limits + Safe Email Agent
 # ============================================================
 
+import asyncio
 import base64
+import inspect
 import io
 import json
 import os
 import re
 import smtplib
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
+from typing import Optional
 
-from fastapi import (
-    FastAPI,
-    File,
-    Form,
-    Request,
-    UploadFile
-)
-
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse
-
 from groq import Groq
 from openai import OpenAI
-
 import uvicorn
-
-# ============================================================
-# DAILY USAGE LIMIT (IP-BASED)
-# ============================================================
-
-USAGE_FILE = "usage_stats.json"
-
-def load_usage():
-    if os.path.exists(USAGE_FILE):
-        try:
-            with open(USAGE_FILE, "r") as f:
-                return json.load(f)
-        except:
-            return {}
-    return {}
-
-def save_usage(usage):
-    try:
-        with open(USAGE_FILE, "w") as f:
-            json.dump(usage, f)
-    except:
-        pass
-
-def get_today_key():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-def check_and_increment_usage(client_ip: str, limit_type: str):
-    today = get_today_key()
-    usage = load_usage()
-    user_key = f"{client_ip}_{today}"
-
-    if user_key not in usage:
-        usage[user_key] = {
-            "questions": 0,
-            "files": 0,
-            "agent_actions": 0,
-            "date": today
-        }
-
-    if limit_type == "questions":
-        max_limit = 25
-        current = usage[user_key]["questions"]
-        if current >= max_limit:
-            return False, current, max_limit, "🙅‍♂️ You've reached the daily limit of 25 questions. It resets at 00:00 UTC. Please try again tomorrow."
-        usage[user_key]["questions"] += 1
-
-    elif limit_type == "agent_actions":
-        max_limit = MAX_AGENT_ACTIONS
-        current = usage[user_key].get("agent_actions", 0)
-        if current >= max_limit:
-            return False, current, max_limit, f"🤖 You've reached the daily limit of {max_limit} agent actions. It resets at 00:00 UTC. Please try again tomorrow."
-        usage[user_key]["agent_actions"] = current + 1
-
-    else:
-        max_limit = 5
-        current = usage[user_key]["files"]
-        if current >= max_limit:
-            return False, current, max_limit, "📄 You've reached the daily limit of 5 file uploads. It resets at 00:00 UTC. Please try again tomorrow."
-        usage[user_key]["files"] += 1
-
-    save_usage(usage)
-    return True, current + 1, max_limit, None
-
-
-# ============================================================
-# IMPORT AI BRAIN & RAG
-# ============================================================
-
-from ai_brain import ask_ai, rag
 
 from config import (
     GROQ_API_KEY,
@@ -107,79 +33,132 @@ from config import (
     EMAIL_APP_PASSWORD,
     SMTP_SERVER,
     SMTP_PORT,
-    MAX_AGENT_ACTIONS
+    MAX_AGENT_ACTIONS,
+    PENDING_EMAIL_TTL_SECONDS,
+    VISION_MODELS,
+    VISION_TEMPERATURE,
+    WHISPER_MODEL,
+    FALLBACK_GROQ_MODEL,
+    TITLE_TEMPERATURE,
 )
+
+from ai_brain import ask_ai, rag
 
 
 # ============================================================
-# APP
+# DAILY USAGE LIMIT (IP-BASED, thread-safe)
+# ============================================================
+
+USAGE_FILE = "usage_stats.json"
+_usage_lock = threading.Lock()
+
+
+def load_usage():
+    if os.path.exists(USAGE_FILE):
+        try:
+            with open(USAGE_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_usage(usage):
+    try:
+        with open(USAGE_FILE, "w") as f:
+            json.dump(usage, f)
+    except Exception:
+        pass
+
+
+def get_today_key():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def check_and_increment_usage(client_ip: str, limit_type: str):
+    with _usage_lock:
+        today = get_today_key()
+        usage = load_usage()
+        user_key = f"{client_ip}_{today}"
+
+        if user_key not in usage:
+            usage[user_key] = {
+                "questions": 0,
+                "files": 0,
+                "agent_actions": 0,
+                "date": today,
+            }
+
+        if limit_type == "questions":
+            max_limit = 25
+            current = usage[user_key]["questions"]
+            if current >= max_limit:
+                return False, current, max_limit, "🙅‍♂️ You've reached the daily limit of 25 questions. It resets at 00:00 UTC. Please try again tomorrow."
+            usage[user_key]["questions"] += 1
+
+        elif limit_type == "agent_actions":
+            max_limit = MAX_AGENT_ACTIONS
+            current = usage[user_key].get("agent_actions", 0)
+            if current >= max_limit:
+                return False, current, max_limit, f"🤖 You've reached the daily limit of {max_limit} agent actions. It resets at 00:00 UTC. Please try again tomorrow."
+            usage[user_key]["agent_actions"] = current + 1
+
+        else:  # files
+            max_limit = 5
+            current = usage[user_key]["files"]
+            if current >= max_limit:
+                return False, current, max_limit, "📄 You've reached the daily limit of 5 file uploads. It resets at 00:00 UTC. Please try again tomorrow."
+            usage[user_key]["files"] += 1
+
+        save_usage(usage)
+        return True, current + 1, max_limit, None
+
+
+# ============================================================
+# APP & CLIENTS
 # ============================================================
 
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.0.0"
+    version="7.1.0",
 )
 
+groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 
-# ============================================================
-# GROQ CLIENT (Text + Voice)
-# ============================================================
+openrouter_client = (
+    OpenAI(base_url="https://openrouter.ai/api/v1", api_key=OPENROUTER_API_KEY)
+    if OPENROUTER_API_KEY
+    else None
+)
 
-groq_client = None
-if GROQ_API_KEY:
-    groq_client = Groq(api_key=GROQ_API_KEY)
+TITLE_MODEL = FALLBACK_GROQ_MODEL or "openai/gpt-oss-20b"
 
-
-# ============================================================
-# OPENROUTER CLIENT (Vision)
-# ============================================================
-
-openrouter_client = None
-if OPENROUTER_API_KEY:
-    openrouter_client = OpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=OPENROUTER_API_KEY,
-    )
-
-
-# ============================================================
-# MODELS
-# ============================================================
-
-TEXT_MODEL = "openai/gpt-oss-20b"
-WHISPER_MODEL = "whisper-large-v3"
-
-# 🔥 Multiple free vision models for fallback
-VISION_MODELS = []
-
-
-# ============================================================
-# CHAT MEMORY
-# ============================================================
-
+# In-memory chat history + pending email proposals
 chat_sessions = {}
+pending_emails = {}
+_pending_lock = threading.Lock()
+
+_ASK_AI_HAS_USER_ID = "user_id" in inspect.signature(ask_ai).parameters
 
 
 # ============================================================
-# CLEAN AI RESPONSE
+# HELPERS
 # ============================================================
 
 def clean_ai_response(text: str):
     if not text:
         return ""
-    text = re.sub(
-        r"<think>.*?</think>",
-        "",
-        text,
-        flags=(re.DOTALL | re.IGNORECASE)
-    )
+    text = re.sub(r"<think>.*?</think>", "", text, flags=(re.DOTALL | re.IGNORECASE))
     return text.strip()
 
 
-# ============================================================
-# PDF TEXT EXTRACTION
-# ============================================================
+def get_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "0.0.0.0"
+
 
 def extract_pdf_text(contents: bytes):
     try:
@@ -198,10 +177,6 @@ def extract_pdf_text(contents: bytes):
         return f"Unable to extract PDF text: {str(e)}"
 
 
-# ============================================================
-# SESSION
-# ============================================================
-
 def get_session_history(session_id: str):
     if session_id not in chat_sessions:
         chat_sessions[session_id] = []
@@ -215,26 +190,25 @@ def save_message(session_id: str, role: str, content: str):
     chat_sessions[session_id] = chat_sessions[session_id][-40:]
 
 
+async def call_ask_ai(**kwargs):
+    if not _ASK_AI_HAS_USER_ID:
+        kwargs.pop("user_id", None)
+    return await asyncio.to_thread(ask_ai, **kwargs)
+
+
 # ============================================================
-# AGENT TOOL: SEND EMAIL (SMTP + Dry-Run)
+# EMAIL TOOL + SERVER-SIDE APPROVAL GATE
 # ============================================================
 
 def send_email_tool(to_email: str, subject: str, body: str):
-    """
-    Agent Tool: Send an email using Gmail SMTP.
-    If EMAIL_APP_PASSWORD is not set, runs in DRY-RUN mode for safe testing.
-    """
     to_email = (to_email or "").strip()
     subject = (subject or "").strip()
     body = (body or "").strip()
 
     if not to_email or not subject or not body:
-        return {
-            "status": "error",
-            "message": "Missing required fields: to_email, subject, or body."
-        }
+        return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
 
-    # 1. DRY-RUN MODE (No App Password yet -> pretend to send)
+    # Dry-run mode when credentials are missing
     if not EMAIL_SENDER or not EMAIL_APP_PASSWORD:
         print("=" * 60)
         print("📧 [DRY-RUN] EMAIL TOOL CALLED")
@@ -247,12 +221,11 @@ def send_email_tool(to_email: str, subject: str, body: str):
             "status": "success",
             "mode": "dry_run",
             "message": (
-                f"[DRY-RUN] Email successfully simulated to {to_email} "
-                f"with subject '{subject}'. (Set EMAIL_APP_PASSWORD to send for real.)"
-            )
+                f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
+                f"(Set EMAIL_APP_PASSWORD to send for real.)"
+            ),
         }
 
-    # 2. REAL SEND MODE
     try:
         msg = MIMEMultipart()
         msg["From"] = EMAIL_SENDER
@@ -266,18 +239,100 @@ def send_email_tool(to_email: str, subject: str, body: str):
             server.send_message(msg)
 
         print(f"✅ Email sent successfully to {to_email}")
-        return {
-            "status": "success",
-            "mode": "live",
-            "message": f"Email sent successfully to {to_email}."
-        }
+        return {"status": "success", "mode": "live", "message": f"Email sent successfully to {to_email}."}
 
     except Exception as e:
         print(f"❌ Email send error: {str(e)}")
+        return {"status": "error", "message": f"Failed to send email: {str(e)}"}
+
+
+def stage_email_proposal(session_id: str, args: dict):
+    to_email = (args.get("to_email") or "").strip()
+    subject = (args.get("subject") or "").strip()
+    body = (args.get("body") or "").strip()
+
+    if not to_email or not subject or not body:
         return {
             "status": "error",
-            "message": f"Failed to send email: {str(e)}"
+            "message": "Missing required fields: to_email, subject, or body. Ask the user for the missing details.",
         }
+
+    with _pending_lock:
+        pending_emails[session_id] = {
+            "to_email": to_email,
+            "subject": subject,
+            "body": body,
+            "created_at": time.time(),
+        }
+
+    return {
+        "status": "pending_confirmation",
+        "message": (
+            "Email proposal staged safely (NOT sent yet). "
+            "Show the summary to the user and ask: 'Should I send this email?' "
+            "The backend will send it ONLY if the user confirms in their next message."
+        ),
+        "proposal": {"to_email": to_email, "subject": subject},
+    }
+
+
+def get_pending_email(session_id: str) -> Optional[dict]:
+    with _pending_lock:
+        pending = pending_emails.get(session_id)
+        if not pending:
+            return None
+        if time.time() - pending.get("created_at", 0) > PENDING_EMAIL_TTL_SECONDS:
+            pending_emails.pop(session_id, None)
+            return None
+        return dict(pending)
+
+
+def clear_pending_email(session_id: str):
+    with _pending_lock:
+        pending_emails.pop(session_id, None)
+
+
+def _normalize_short(text: str) -> str:
+    t = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", t).strip()
+
+
+CONFIRM_PHRASES = {
+    "yes", "y", "yeah", "yep", "confirm", "confirmed", "send", "send it",
+    "ok", "okay", "sure", "do it", "go ahead", "proceed", "yes send it",
+    "yes please", "হ্যাঁ", "হা", "পাঠাও", "পাঠিয়ে দাও", "পাঠান", "করো",
+    "ঠিক আছে", "সেন্ড", "হ্যাঁ পাঠাও", "হ্যাঁ করো",
+}
+
+CANCEL_PHRASES = {
+    "no", "n", "nope", "cancel", "stop", "don't", "dont", "don't send",
+    "dont send", "do not send", "না", "না না", "বাতিল", "পাঠাবে না",
+    "থাক", "দরকার নেই", "cancel it",
+}
+
+
+def is_confirmation(text: str) -> bool:
+    n = _normalize_short(text)
+    if not n:
+        return False
+    if n in CONFIRM_PHRASES:
+        return True
+    if len(n) <= 30:
+        if any(n.startswith(w + " ") for w in ("yes", "confirm", "send", "হ্যাঁ", "পাঠাও")):
+            if not any(bad in n for bad in ("no", "cancel", "wait", "না", "বাতিল", "থাক")):
+                return True
+    return False
+
+
+def is_cancellation(text: str) -> bool:
+    n = _normalize_short(text)
+    if not n:
+        return False
+    if n in CANCEL_PHRASES:
+        return True
+    if len(n) <= 30 and any(bad in n.split() for bad in ("no", "cancel", "stop", "বাতিল")):
+        return True
+    return False
 
 
 # ============================================================
@@ -293,15 +348,14 @@ async def home():
                 f"""<html><body style="background:#131314;color:white;font-family:Arial;padding:40px;">
                 <h2>Zenthor frontend not found.</h2>
                 <p>Expected file:</p><code>{index_file}</code></body></html>""",
-                status_code=500
+                status_code=500,
             )
-        html = index_file.read_text(encoding="utf-8")
-        return HTMLResponse(content=html, status_code=200)
+        return HTMLResponse(content=index_file.read_text(encoding="utf-8"), status_code=200)
     except Exception as e:
         return HTMLResponse(
             f"""<html><body style="background:#131314;color:white;font-family:Arial;padding:40px;">
             <h2>Zenthor Frontend Error</h2><p>{str(e)}</p></body></html>""",
-            status_code=500
+            status_code=500,
         )
 
 
@@ -314,21 +368,19 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.0.0",
-        "text_model": TEXT_MODEL,
+        "version": "7.1.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
-        "gemini": False,
         "serper": bool(os.environ.get("SERPER_API_KEY", "")),
         "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
         "email_tool_configured": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
-        "mode": "horizontal-ai-agent-with-web-search-and-rag",
+        "email_approval_gate": True,
         "daily_limits": {
             "questions": 25,
             "file_uploads": 5,
-            "agent_actions": MAX_AGENT_ACTIONS
-        }
+            "agent_actions": MAX_AGENT_ACTIONS,
+        },
     }
 
 
@@ -336,54 +388,48 @@ async def health():
 # VOICE TRANSCRIPTION
 # ============================================================
 
+def _transcribe_sync(audio_bytes: bytes) -> str:
+    if not GROQ_API_KEY or not groq_client:
+        raise RuntimeError("GROQ_API_KEY missing.")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as tmp:
+        tmp.write(audio_bytes)
+        temp_path = tmp.name
+    try:
+        with open(temp_path, "rb") as audio_file:
+            transcription = groq_client.audio.transcriptions.create(
+                file=(os.path.basename(temp_path), audio_file.read()),
+                model=WHISPER_MODEL,
+                response_format="json",
+            )
+        return transcription.text or ""
+    finally:
+        try:
+            os.remove(temp_path)
+        except Exception:
+            pass
+
+
 @app.post("/api/transcribe")
 async def transcribe_audio(audio: UploadFile = File(...)):
-    temp_audio_path = None
     try:
-        if not GROQ_API_KEY or not groq_client:
-            return {"status": "error", "message": "GROQ_API_KEY missing."}
-
         audio_content = await audio.read()
         if not audio_content:
             return {"status": "error", "message": "Empty audio file."}
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as temp_audio:
-            temp_audio.write(audio_content)
-            temp_audio_path = temp_audio.name
-
-        with open(temp_audio_path, "rb") as audio_file:
-            transcription = groq_client.audio.transcriptions.create(
-                file=(os.path.basename(temp_audio_path), audio_file.read()),
-                model=WHISPER_MODEL,
-                response_format="json"
-            )
-
-        return {"status": "success", "text": transcription.text or ""}
+        text = await asyncio.to_thread(_transcribe_sync, audio_content)
+        return {"status": "success", "text": text}
     except Exception as e:
         return {"status": "error", "message": str(e)}
-    finally:
-        if temp_audio_path and os.path.exists(temp_audio_path):
-            try:
-                os.remove(temp_audio_path)
-            except Exception:
-                pass
 
 
 # ============================================================
 # SMART CHAT TITLE
 # ============================================================
 
-@app.post("/api/generate-title")
-async def generate_title(prompt: str = Form(...)):
-    try:
-        prompt = (prompt or "").strip()
-        if not prompt:
-            return {"status": "success", "title": "New Chat"}
+def _generate_title_sync(prompt: str) -> str:
+    if not GROQ_API_KEY or not groq_client:
+        return create_fallback_title(prompt)
 
-        if not GROQ_API_KEY or not groq_client:
-            return {"status": "success", "title": create_fallback_title(prompt)}
-
-        title_prompt = f"""You are naming a chat conversation.
+    title_prompt = f"""You are naming a chat conversation.
 Create a short, natural title based ONLY on the user's first message.
 
 USER MESSAGE:
@@ -398,17 +444,26 @@ RULES:
 - Match the user's language when possible.
 - Output ONLY the title.
 """
+    completion = groq_client.chat.completions.create(
+        model=TITLE_MODEL,
+        messages=[{"role": "user", "content": title_prompt}],
+        max_completion_tokens=30,
+        temperature=TITLE_TEMPERATURE,
+    )
+    return clean_title((completion.choices[0].message.content or "").strip())
 
-        completion = groq_client.chat.completions.create(
-            model=TEXT_MODEL,
-            messages=[{"role": "user", "content": title_prompt}],
-            max_completion_tokens=30,
-            temperature=0.2
-        )
-        title = (completion.choices[0].message.content or "").strip()
-        title = clean_title(title)
-        if not title:
-            title = create_fallback_title(prompt)
+
+@app.post("/api/generate-title")
+async def generate_title(prompt: str = Form(...)):
+    try:
+        prompt = (prompt or "").strip()
+        if not prompt:
+            return {"status": "success", "title": "New Chat"}
+        try:
+            title = await asyncio.to_thread(_generate_title_sync, prompt)
+        except Exception:
+            title = ""
+        title = clean_title(title) or create_fallback_title(prompt)
         return {"status": "success", "title": title}
     except Exception:
         return {"status": "success", "title": create_fallback_title(prompt)}
@@ -441,25 +496,24 @@ def create_fallback_title(prompt):
 
 
 # ============================================================
-# VISION ANALYSIS (OpenRouter Multi-Model Fallback)
+# VISION ANALYSIS (sync helper, run in thread)
 # ============================================================
 
-async def analyze_image(question: str, image_bytes: bytes, mime_type: str):
-
+def analyze_image_sync(question: str, image_bytes: bytes, mime_type: str):
     if not OPENROUTER_API_KEY or not openrouter_client:
-        return (None, "OPENROUTER_API_KEY missing.")
+        return None, "OPENROUTER_API_KEY missing."
 
     if len(image_bytes) > 20 * 1024 * 1024:
-        return (None, "Image is too large. Please upload an image smaller than 20 MB.")
+        return None, "Image is too large. Please upload an image smaller than 20 MB."
+
+    if not VISION_MODELS:
+        return None, "No vision model configured."
 
     try:
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
         image_url = f"data:{mime_type};base64,{image_base64}"
 
-        user_question = (question or "").strip()
-        if not user_question:
-            user_question = "What is shown in this image?"
-
+        user_question = (question or "").strip() or "What is shown in this image?"
         prompt = f"""You are Zenthor, a general-purpose horizontal AI assistant.
 
 Look at the uploaded image and answer the user's question directly.
@@ -474,54 +528,40 @@ RESPONSE STYLE:
 - Match the user's language (Bangla/English/Banglish).
 - Do not invent information.
 """
-
         errors = []
-
         for model_name in VISION_MODELS:
             try:
-                print(f"Trying vision model: {model_name}")
-
                 response = openrouter_client.chat.completions.create(
                     model=model_name,
                     messages=[{
                         "role": "user",
                         "content": [
                             {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": image_url}}
-                        ]
+                            {"type": "image_url", "image_url": {"url": image_url}},
+                        ],
                     }],
-                    temperature=0.3,
+                    temperature=VISION_TEMPERATURE,
                     max_tokens=1000,
-                    stream=False
+                    stream=False,
                 )
-
                 if not response or not response.choices:
                     errors.append(f"{model_name}: no choices")
                     continue
-
                 message = response.choices[0].message
                 answer = (message.content or "").strip()
-
                 if not answer and hasattr(message, "reasoning"):
                     answer = (message.reasoning or "").strip()
-
                 if answer:
-                    print(f"✅ Vision success with: {model_name}")
-                    return (clean_ai_response(answer), None)
-
+                    return clean_ai_response(answer), None
                 errors.append(f"{model_name}: empty response")
-
             except Exception as e:
-                error_str = str(e)
-                print(f"❌ {model_name} failed: {error_str}")
-                errors.append(f"{model_name}: {error_str[:100]}")
+                errors.append(f"{model_name}: {str(e)[:100]}")
                 continue
 
-        print("All vision models failed. Errors:", errors)
-        return (None, "Image analysis is temporarily unavailable. Please use text chat for now.")
-
+        print("All vision models failed:", errors)
+        return None, "Image analysis is temporarily unavailable. Please use text chat for now."
     except Exception as e:
-        return (None, f"Vision error: {str(e)}")
+        return None, f"Vision error: {str(e)}"
 
 
 # ============================================================
@@ -535,54 +575,109 @@ async def chat_endpoint(
     session_id: str = Form("default"),
     grade: str = Form(""),
     subject: str = Form(""),
-    file: UploadFile = File(None)
+    file: UploadFile = File(None),
 ):
     try:
         question = (question or "").strip()
+        session_id = (session_id or "default").strip() or "default"
+        client_ip = get_client_ip(request)
+
+        has_file = bool(file and file.filename)
+        if not question and not has_file:
+            return {"status": "error", "message": "Please enter a message."}
+
         history = get_session_history(session_id)
-        client_ip = request.client.host if request.client else "0.0.0.0"
 
-        # ====================================================
-        # AGENT TOOL EXECUTOR
-        # ====================================================
-        def _exec_tool(tool_name, arguments):
-            if tool_name == "send_email":
-                is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
-                if not is_ok:
-                    return {"status": "error", "message": err_msg}
-                return send_email_tool(
-                    to_email=arguments.get("to_email", ""),
-                    subject=arguments.get("subject", ""),
-                    body=arguments.get("body", "")
-                )
-            return {"status": "error", "message": f"Unknown tool: {tool_name}"}
+        # ----------------------------------------------------
+        # 1) PENDING EMAIL CONFIRMATION / CANCELLATION
+        #    (Handled BEFORE normal question limit consumption)
+        # ----------------------------------------------------
+        if not has_file:
+            pending = get_pending_email(session_id)
+            if pending:
+                if is_confirmation(question):
+                    # Consume agent action quota only when actually sending
+                    is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
+                    if not is_ok:
+                        return {"status": "error", "message": err_msg, "is_limit_error": True}
 
-        # Check question limit
+                    result = await asyncio.to_thread(
+                        send_email_tool,
+                        pending["to_email"],
+                        pending["subject"],
+                        pending["body"],
+                    )
+                    clear_pending_email(session_id)
+
+                    if result.get("status") == "success":
+                        reply = (
+                            f"✅ {result.get('message', 'Email sent successfully.')}\n\n"
+                            f"To: {pending['to_email']}\nSubject: {pending['subject']}"
+                        )
+                    else:
+                        reply = f"❌ {result.get('message', 'Failed to send email.')}"
+
+                    save_message(session_id, "user", question)
+                    save_message(session_id, "assistant", reply)
+                    return {"status": "success", "question": question, "response": reply}
+
+                if is_cancellation(question):
+                    clear_pending_email(session_id)
+                    reply = "Okay, I cancelled the pending email. Nothing was sent."
+                    save_message(session_id, "user", question)
+                    save_message(session_id, "assistant", reply)
+                    return {"status": "success", "question": question, "response": reply}
+
+        # ----------------------------------------------------
+        # 2) VALIDATE FILE TYPE BEFORE CONSUMING QUOTA
+        # ----------------------------------------------------
+        filename_lower = ""
+        file_is_pdf = False
+        file_is_image = False
+
+        if has_file:
+            filename_lower = (file.filename or "").lower()
+            file_is_pdf = filename_lower.endswith(".pdf") or file.content_type == "application/pdf"
+            file_is_image = bool(file.content_type and file.content_type.startswith("image/"))
+            if not file_is_pdf and not file_is_image:
+                return {"status": "error", "message": "Unsupported file type."}
+
+        # ----------------------------------------------------
+        # 3) QUESTION LIMIT
+        # ----------------------------------------------------
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
             return {
-                "status": "error", "message": q_error,
-                "used": current_q, "limit": max_q, "is_limit_error": True
+                "status": "error",
+                "message": q_error,
+                "used": current_q,
+                "limit": max_q,
+                "is_limit_error": True,
             }
 
-        # FILE UPLOAD
-        if file and file.filename:
+        # ----------------------------------------------------
+        # 4) FILE UPLOAD LIMIT + HANDLING
+        # ----------------------------------------------------
+        if has_file:
             is_allowed_file, current_f, max_f, f_error = check_and_increment_usage(client_ip, "files")
             if not is_allowed_file:
                 return {
-                    "status": "error", "message": f_error,
-                    "used": current_f, "limit": max_f, "is_limit_error": True
+                    "status": "error",
+                    "message": f_error,
+                    "used": current_f,
+                    "limit": max_f,
+                    "is_limit_error": True,
                 }
 
-            filename = file.filename.lower()
             file_contents = await file.read()
 
-            # PDF
-            if filename.endswith(".pdf") or file.content_type == "application/pdf":
+            # ---------------- PDF ----------------
+            if file_is_pdf:
                 extracted_text = extract_pdf_text(file_contents)
-                if not extracted_text:
+                if not extracted_text or extracted_text.startswith("Unable to extract"):
                     return {"status": "error", "message": "No readable text found in PDF."}
 
+                rag_context = ""
                 if rag is not None:
                     try:
                         rag.add_document(
@@ -590,26 +685,40 @@ async def chat_endpoint(
                             metadata={
                                 "filename": file.filename,
                                 "user": session_id,
-                                "timestamp": datetime.now().isoformat()
-                            }
+                                "timestamp": datetime.now().isoformat(),
+                            },
                         )
-                        print(f"RAG: Document added - {file.filename}")
+                        retrieval_query = question or "summarize this document"
+                        try:
+                            rag_context = rag.get_context(
+                                retrieval_query, top_k=4, user_id=session_id
+                            )
+                        except TypeError:
+                            # Backward compatibility with older RAGEngine
+                            rag_context = rag.get_context(retrieval_query, top_k=4)
                     except Exception as e:
                         print(f"RAG Error: {str(e)}")
 
-                user_question = question or "Please summarize this document and explain the most important information."
-                document_context = f"User uploaded a PDF named: {file.filename}\n\nDocument content:\n{extracted_text[:12000]}"
+                # Fallback: if no chunks matched, pass a short excerpt
+                if not rag_context:
+                    rag_context = extracted_text[:6000]
 
+                user_question = question or "Please summarize this document and explain the most important information."
+                document_context = (
+                    f"User uploaded a PDF named: {file.filename}\n\n"
+                    f"Document content:\n{rag_context}"
+                )
                 if grade:
                     document_context += f"\n\nUser level/context: {grade}"
                 if subject:
                     document_context += f"\nSubject/context: {subject}"
 
-                response = ask_ai(
+                response = await call_ask_ai(
                     user_question=user_question,
                     chat_history=history,
                     context_text=document_context,
-                    tool_executor=_exec_tool,
+                    tool_executor=lambda name, args: _exec_tool(name, args, session_id),
+                    user_id=session_id,
                 )
                 response = clean_ai_response(response)
 
@@ -617,11 +726,11 @@ async def chat_endpoint(
                 save_message(session_id, "assistant", response)
                 return {"status": "success", "question": user_question, "response": response}
 
-            # IMAGE
-            if file.content_type and file.content_type.startswith("image/"):
+            # ---------------- IMAGE ----------------
+            if file_is_image:
                 user_question = question or "What is shown in this image?"
-                image_response, error = await analyze_image(
-                    user_question, file_contents, file.content_type
+                image_response, error = await asyncio.to_thread(
+                    analyze_image_sync, user_question, file_contents, file.content_type
                 )
                 if error:
                     return {"status": "error", "message": error}
@@ -632,20 +741,20 @@ async def chat_endpoint(
 
             return {"status": "error", "message": "Unsupported file type."}
 
-        # NORMAL TEXT CHAT
-        if not question:
-            return {"status": "error", "message": "Please enter a message."}
-
+        # ----------------------------------------------------
+        # 5) NORMAL TEXT CHAT
+        # ----------------------------------------------------
         contextual_question = question
         if grade:
             contextual_question += f"\n\n[Optional user context: {grade}]"
         if subject:
             contextual_question += f"\n[Optional subject context: {subject}]"
 
-        response = ask_ai(
+        response = await call_ask_ai(
             user_question=contextual_question,
             chat_history=history,
-            tool_executor=_exec_tool,
+            tool_executor=lambda name, args: _exec_tool(name, args, session_id),
+            user_id=session_id,
         )
         response = clean_ai_response(response)
 
@@ -656,6 +765,17 @@ async def chat_endpoint(
 
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+# ============================================================
+# AGENT TOOL EXECUTOR (safe staging)
+# ============================================================
+
+def _exec_tool(tool_name: str, arguments: dict, session_id: str):
+    if tool_name == "send_email":
+        # NEVER send directly. Only stage a pending proposal.
+        return stage_email_proposal(session_id, arguments or {})
+    return {"status": "error", "message": f"Unknown tool: {tool_name}"}
 
 
 # ============================================================
