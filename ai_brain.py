@@ -1,6 +1,7 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.4)
+# ZENTHOR - AI BRAIN (v7.5)
 # Groq + Serper Search Tool + Read URL Tool + Safe Email Agent
+# + Strict Source Citation + Auto Source Footer
 # ============================================================
 
 import html
@@ -192,6 +193,21 @@ def format_search_results(data: dict) -> str:
     return "\n\n".join(parts).strip()
 
 
+def _extract_sources_from_serper(data: dict) -> list:
+    """Return list of {'title': ..., 'url': ...} from Serper response."""
+    sources = []
+    organic = data.get("organic") or []
+    for item in organic[:SERPER_RESULTS]:
+        link = (item.get("link") or "").strip()
+        title = (item.get("title") or "").strip()
+        if link:
+            sources.append({
+                "title": title or urllib.parse.urlparse(link).netloc,
+                "url": link,
+            })
+    return sources
+
+
 def run_web_search_tool(query: str) -> dict:
     query = (query or "").strip()
     if not query:
@@ -202,11 +218,16 @@ def run_web_search_tool(query: str) -> dict:
     formatted = format_search_results(data)
     if not formatted:
         return {"status": "error", "message": "No search results found."}
+    sources = _extract_sources_from_serper(data)
     return {
         "status": "success",
         "query": query,
         "results": formatted,
-        "hint": "Use read_url on the most relevant URL(s) if you need full page details.",
+        "sources": sources,
+        "hint": (
+            "Use read_url on the most relevant URL(s) if you need full page details. "
+            "Always cite source name with Markdown link, e.g. [BBC News](https://...)."
+        ),
     }
 
 
@@ -220,7 +241,6 @@ def _is_safe_url(url: str) -> tuple[bool, str]:
             return False, "Invalid URL host."
         if host.lower() in ("localhost", "127.0.0.1", "::1"):
             return False, "Local URLs are not allowed."
-        # Resolve DNS and block private/internal IPs (SSRF protection)
         infos = socket.getaddrinfo(host, None)
         for info in infos:
             ip_str = info[4][0]
@@ -266,21 +286,25 @@ def run_read_url_tool(url: str) -> dict:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0; +https://zenthor.app)",
+            "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
         },
     )
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             content_type = (resp.headers.get("Content-Type") or "").lower()
-            raw_bytes = resp.read(500_000)  # 500KB cap for Render free RAM
+            raw_bytes = resp.read(500_000)  # 500KB cap
             charset = resp.headers.get_content_charset() or "utf-8"
         raw_text = raw_bytes.decode(charset, errors="ignore")
 
         if "text/plain" in content_type:
             title = url
             text = raw_text[:4000]
-        elif "html" in content_type or raw_text.lstrip().lower().startswith("<!doctype html") or "<html" in raw_text[:500].lower():
+        elif (
+            "html" in content_type
+            or raw_text.lstrip().lower().startswith("<!doctype html")
+            or "<html" in raw_text[:500].lower()
+        ):
             title, text = _extract_html_text(raw_text)
             text = text[:4000]
         else:
@@ -364,10 +388,21 @@ When the user asks about current news, prices, rankings, weather, recent release
 or anything time-sensitive/uncertain:
 1) Call web_search first.
 2) Pick the most relevant URL(s) from the results and call read_url to read them.
-3) Then answer clearly, citing sources like [1], [2] or the URL.
+3) Then answer clearly.
 4) Never claim you browsed the web directly.
 
-Do not call tools unnecessarily for simple general knowledge questions.
+============================================================
+SOURCE CITATION RULE (STRICT)
+============================================================
+
+When you use web_search or read_url results:
+1. ALWAYS include the source name AND a clickable Markdown link in your answer.
+   Correct example:
+   "...বিস্তারিত জানা গেছে [BBC News](https://www.bbc.com/news/articles/c3pw4glkp202o) থেকে।"
+2. Do NOT write only "[1]" or "[2]" without a Markdown URL link.
+3. If you read a URL with read_url, cite its page title and URL using Markdown link.
+4. Never invent a URL or source. Only cite URLs that actually appeared in tool results.
+5. For Bangla responses, you may write "সূত্র:" or inline "[সূত্র: BBC News](url)".
 """
     return prompt
 
@@ -413,6 +448,53 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
+# SOURCE FOOTER HELPERS
+# ============================================================
+
+def _dedupe_sources(sources: list) -> list:
+    seen = set()
+    result = []
+    for src in sources:
+        url = (src.get("url") or "").strip()
+        if not url:
+            continue
+        key = url.rstrip("/").lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        title = (src.get("title") or "").strip() or urllib.parse.urlparse(url).netloc
+        title = re.sub(r"\s+", " ", title)[:120]
+        result.append({"title": title, "url": url})
+    return result
+
+
+def _append_source_footer(answer: str, sources: list) -> str:
+    if not answer or not sources:
+        return answer
+
+    deduped = _dedupe_sources(sources)[:4]
+    if not deduped:
+        return answer
+
+    # If the answer already contains all/most URLs, still ensure clickable links exist.
+    missing = []
+    for src in deduped:
+        url = src["url"]
+        if url not in answer and url.rstrip("/") not in answer:
+            missing.append(src)
+
+    if not missing:
+        return answer
+
+    footer_lines = ["", "---", "**সূত্র / Sources:**"]
+    for src in missing:
+        safe_title = src["title"].replace("[", "(").replace("]", ")")
+        footer_lines.append(f"- [{safe_title}]({src['url']})")
+
+    return answer.rstrip() + "\n" + "\n".join(footer_lines)
+
+
+# ============================================================
 # AGENT LOOP
 # ============================================================
 
@@ -428,6 +510,8 @@ def _exec_tool_local(tool_name, args, fallback_executor):
 
 def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE):
     max_iterations = max(5, MAX_AGENT_ITERATIONS or 4)
+    collected_sources = []
+    read_urls_used = set()
 
     for iteration in range(max_iterations):
         temp = FACTUAL_TEMPERATURE if iteration > 0 else base_temperature
@@ -444,7 +528,16 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
         tool_calls = getattr(message_obj, "tool_calls", None)
         if not tool_calls:
             content = (message_obj.content or "").strip()
-            return (content, None) if content else (None, "Empty response.")
+            if not content:
+                return None, "Empty response."
+            # Prefer actually-read URLs; if none were read, use top search results
+            final_sources = []
+            if read_urls_used:
+                final_sources = [s for s in collected_sources if s["url"] in read_urls_used]
+            if not final_sources:
+                final_sources = collected_sources
+            content = _append_source_footer(content, final_sources)
+            return content, None
 
         messages.append({
             "role": "assistant",
@@ -468,12 +561,28 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 args = json.loads(tc.function.arguments or "{}")
             except Exception:
                 args = {}
+
             print(f"🔧 Tool: {tool_name} | args: {args}")
             try:
                 result = _exec_tool_local(tool_name, args, tool_executor)
             except Exception as e:
                 result = {"status": "error", "message": f"Tool error: {e}"}
+
             print(f"📋 Result: {str(result)[:200]}")
+
+            # Track sources from tools
+            if tool_name == "read_url" and isinstance(result, dict) and result.get("status") == "success":
+                url = result.get("url")
+                if url:
+                    read_urls_used.add(url)
+                    collected_sources.insert(0, {
+                        "title": result.get("title") or url,
+                        "url": url,
+                    })
+            elif tool_name == "web_search" and isinstance(result, dict) and result.get("status") == "success":
+                for src in result.get("sources") or []:
+                    collected_sources.append(src)
+
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.id,
