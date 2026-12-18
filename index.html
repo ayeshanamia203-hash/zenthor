@@ -72,7 +72,6 @@ body { display:flex; }
 .sidebar.collapsed { margin-left:-260px; }
 .sidebar-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:999; }
 
-/* ChatGPT Style Layout */
 .sidebar-top {
     display: flex;
     justify-content: flex-end;
@@ -174,19 +173,32 @@ body { display:flex; }
 }
 .welcome-screen h2 { margin-bottom:0.5rem; }
 .welcome-screen .text-secondary { color:var(--text-muted); }
-.message { display:flex; margin-bottom:28px; gap:0; }
-.message.user { flex-direction: row-reverse; }
-.message.user .bubble { max-width: 88%; }
-.message.ai .bubble { max-width: 88%; }
-.bubble {
-    width:100%; color:var(--bubble-text); font-size:16px; line-height:1.6; word-wrap:break-word;
-    unicode-bidi: plaintext;
+
+/* FIXED MESSAGE ALIGNMENT */
+.message { display:flex; margin-bottom:28px; gap:0; width:100%; }
+.message.user { flex-direction: row-reverse; justify-content: flex-start; }
+.message.ai { flex-direction: row; justify-content: flex-start; }
+
+.message.user .bubble {
+    width: fit-content;
+    max-width: 88%;
     text-align: start;
+}
+.message.ai .bubble {
+    width: 100%;
+    max-width: 88%;
+    text-align: start;
+}
+
+.bubble {
+    color:var(--bubble-text); font-size:16px; line-height:1.6; word-wrap:break-word;
+    unicode-bidi: plaintext;
 }
 .bubble strong { color:var(--strong-color); }
 .bubble table { width:100%; border-collapse:collapse; margin:12px 0; }
 .bubble th, .bubble td { border:1px solid var(--border-color); padding:8px; }
 .bubble th { background:var(--btn-hover); }
+
 /* ============================================================
    IMAGE / PDF
 ============================================================ */
@@ -437,7 +449,6 @@ const historyList = document.getElementById("historyList");
 const micBtn = document.getElementById("micBtn");
 const attachMenu = document.getElementById("attachMenu");
 
-/* GLOBAL LIMIT LOCK */
 let globalLimitLocked = localStorage.getItem("zenthor_limit_locked") === "true";
 
 /* ============================================================
@@ -576,7 +587,6 @@ window.addEventListener("DOMContentLoaded", async function(){
     initTheme();
     mobileSidebarCheck();
 
-    // Auto-unlock if the date changed
     const today = new Date().toDateString();
     const lastLockDate = localStorage.getItem("zenthor_lock_date");
     if (lastLockDate && lastLockDate !== today) {
@@ -593,7 +603,6 @@ window.addEventListener("DOMContentLoaded", async function(){
         allSessions = {};
     }
     
-    // Check if there's an active session, otherwise show draft
     if(currentSessionId && allSessions[currentSessionId]){
         renderSidebarHistory();
         loadSession(currentSessionId);
@@ -609,7 +618,6 @@ questionInput.addEventListener("input", function(){
     this.style.height = "auto";
     this.style.height = Math.min(this.scrollHeight, 120) + "px";
     
-    // Hide welcome screen on typing
     const welcomeEl = document.getElementById("welcomeScreen");
     if(welcomeEl && this.value.length > 0) {
         welcomeEl.style.display = "none";
@@ -705,17 +713,16 @@ function enableInputs() {
 }
 
 /* ============================================================
-   SESSIONS (With Draft Mode)
+   SESSIONS
 ============================================================ */
 function prepareNewChat() {
-    // Do NOT create a session yet. Just show the UI.
     currentSessionId = null; 
     localStorage.removeItem("zenthor_current_session_id");
     
     chatBox.innerHTML = DEFAULT_WELCOME;
     if (globalLimitLocked) { disableInputs(); } else { enableInputs(); }
     
-    renderSidebarHistory(); // No active chat highlighted
+    renderSidebarHistory();
     mobileSidebarCheck();
     questionInput.focus();
 }
@@ -780,7 +787,6 @@ function renderSidebarHistory(){
     
     let keys = Object.keys(allSessions).sort(function(a,b){ return (allSessions[b].updatedAt || 0) - (allSessions[a].updatedAt || 0); });
     
-    // Filter by search query
     if (currentSearchQuery) {
         keys = keys.filter(function(id) {
             const title = (allSessions[id].title || "New Chat").toLowerCase();
@@ -987,7 +993,6 @@ document.getElementById("chatForm").addEventListener("submit", async function(e)
     const question = questionInput.value.trim();
     if(!question && !selectedFile) return;
 
-    // 🔥 DRAFT TO ACTIVE LOGIC: Create session only when user sends first message
     if (!currentSessionId) {
         currentSessionId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2,9);
         allSessions[currentSessionId] = { 
