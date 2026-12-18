@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.6)
+# ZENTHOR - AI BRAIN (v7.7)
 # Groq + Serper Search Tool + Read URL Tool + Safe Email Agent
-# + Multilingual Source Footer (Bangla/English/Spanish/Arabic/etc.)
+# + Email Draft Temperature + Banglish Friendly
 # ============================================================
 
 import html
@@ -28,6 +28,7 @@ from config import (
     FALLBACK_GROQ_MODEL,
     DEFAULT_TEMPERATURE,
     FACTUAL_TEMPERATURE,
+    EMAIL_DRAFT_TEMPERATURE,
     DEFAULT_MAX_TOKENS,
     MAX_HISTORY_MESSAGES,
     MAX_AGENT_ITERATIONS,
@@ -62,8 +63,7 @@ TOOLS = [
             "name": "web_search",
             "description": (
                 "Search Google for current information, news, prices, recent updates, "
-                "or facts you are unsure about. Returns titles, snippets, and URLs. "
-                "After searching, use read_url on the best URL(s) when you need full details."
+                "or facts you are unsure about. Returns titles, snippets, and URLs."
             ),
             "parameters": {
                 "type": "object",
@@ -79,8 +79,7 @@ TOOLS = [
         "function": {
             "name": "read_url",
             "description": (
-                "Open a specific webpage URL and read its full text content. "
-                "Use this after web_search to read the most relevant result(s) before answering."
+                "Open a specific webpage URL and read its full text content."
             ),
             "parameters": {
                 "type": "object",
@@ -123,9 +122,15 @@ CURRENT_KEYWORDS = [
     "valuation", "score", "ranking", "weather", "release date",
     "আজ", "এখন", "বর্তমান", "সর্বশেষ", "খবর", "আপডেট", "দাম",
     "মূল্য", "নেট ওয়ার্থ", "আবহাওয়া", "স্কোর", "র‍্যাংক",
-    # Spanish / Arabic quick hints
     "noticia", "noticias", "hoy", "últimas", "ultimas", "precio",
     "أخبار", "اليوم", "آخر", "سعر", "الطقس",
+]
+
+EMAIL_ACTION_HINTS = [
+    "email", "e-mail", "eamil", "imeil", "gmail", "mail",
+    "send email", "send an email", "send mail",
+    "ইমেইল", "মেইল", "চিঠি",
+    "correo", "enviar", "رسالة", "بريد",
 ]
 
 
@@ -136,6 +141,18 @@ def needs_web_search(question: str) -> bool:
     if any(k in t for k in CURRENT_KEYWORDS):
         return True
     if re.search(r"\b(search|google|web|look up|find out)\b|গুগলে|সার্চ|ওয়েবে", t):
+        return True
+    return False
+
+
+def looks_like_email_action(question: str) -> bool:
+    if not question:
+        return False
+    t = str(question).lower()
+    if any(h in t for h in EMAIL_ACTION_HINTS):
+        return True
+    # Formal/Bangla draft revision keywords when combined with email-like context
+    if any(w in t for w in ("formal", "banglai", "bangla", "draft", "likho", "লিখো", "লেখো")):
         return True
     return False
 
@@ -226,10 +243,7 @@ def run_web_search_tool(query: str) -> dict:
         "query": query,
         "results": formatted,
         "sources": sources,
-        "hint": (
-            "Use read_url on the most relevant URL(s) if you need full page details. "
-            "Always cite source name with Markdown link, e.g. [BBC News](https://...)."
-        ),
+        "hint": "Use read_url on the best URL(s) for full details. Cite with Markdown links.",
     }
 
 
@@ -389,7 +403,7 @@ You have these tools:
 When the user asks about current news, prices, rankings, weather, recent releases,
 or anything time-sensitive/uncertain:
 1) Call web_search first.
-2) Pick the most relevant URL(s) from the results and call read_url to read them.
+2) Pick the most relevant URL(s) and call read_url to read them.
 3) Then answer clearly.
 4) Never claim you browsed the web directly.
 
@@ -399,9 +413,6 @@ SOURCE CITATION RULE (STRICT)
 
 When you use web_search or read_url results:
 1. ALWAYS include the source name AND a clickable Markdown link in your answer.
-   Correct example:
-   "...বিস্তারিত জানা গেছে [BBC News](https://www.bbc.com/news/articles/c3pw4glkp202o) থেকে।"
-   or in Spanish: "Fuente: [20minutos.es](https://...)"
 2. Do NOT write only "[1]" or "[2]" without a Markdown URL link.
 3. If you read a URL with read_url, cite its page title and URL using Markdown link.
 4. Never invent a URL or source. Only cite URLs that actually appeared in tool results.
@@ -451,7 +462,7 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
-# SOURCE FOOTER HELPERS (MULTILINGUAL)
+# SOURCE FOOTER HELPERS
 # ============================================================
 
 def _dedupe_sources(sources: list) -> list:
@@ -475,15 +486,11 @@ def _footer_label_for_question(question: str) -> str:
     q_raw = question or ""
     q = q_raw.lower()
 
-    # Arabic script
     if re.search(r"[\u0600-\u06FF]", q_raw):
         return "**المصادر:**"
-
-    # Bangla script
     if re.search(r"[\u0980-\u09FF]", q_raw):
         return "**সূত্র:**"
 
-    # Spanish hints
     spanish_hints = [
         "¿", "¡", "qué", "que es", "cuál", "cual", "noticia", "noticias",
         "hoy", "cómo", "como está", "escribe", "correo", "mañana",
@@ -493,19 +500,15 @@ def _footer_label_for_question(question: str) -> str:
     if any(h in q for h in spanish_hints):
         return "**Fuentes:**"
 
-    # French hints
     if any(h in q for h in ("quelle", "aujourd", "bonjour", "merci", "nouvelles", "écris", "ecris")):
         return "**Sources :**"
 
-    # German hints
     if any(h in q for h in ("was ist", "heute", "nachrichten", "danke", "bitte", "schreibe")):
         return "**Quellen:**"
 
-    # Hindi (Devanagari)
     if re.search(r"[\u0900-\u097F]", q_raw):
         return "**स्रोत:**"
 
-    # Default English
     return "**Sources:**"
 
 
@@ -665,7 +668,13 @@ def ask_ai(
             except Exception as e:
                 print(f"RAG ERROR: {e}")
 
-        if rag_context or context_text or needs_web_search(final_question):
+        # Dynamic temperature:
+        # - Email drafting/revising -> natural 0.32 (fixes robotic Banglish translation)
+        # - RAG/context/web search -> factual 0.12
+        # - Normal chat -> 0.4
+        if looks_like_email_action(final_question):
+            base_temperature = EMAIL_DRAFT_TEMPERATURE
+        elif rag_context or context_text or needs_web_search(final_question):
             base_temperature = FACTUAL_TEMPERATURE
         else:
             base_temperature = DEFAULT_TEMPERATURE
