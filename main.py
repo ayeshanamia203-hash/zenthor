@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.6)
+# ZENTHOR - MAIN.PY (v7.7.0)
 # Groq Text + Whisper + OpenRouter Vision + RAG + Limits
-# Safe Email Agent: Banglish/Bangla/English Confirmation + Dangerous Email Guard
+# Safe Email Agent: Banglish/Bangla/English Confirmation + Question Mark Fix + Safety Guard
 # ============================================================
 
 import asyncio
@@ -129,7 +129,7 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.6.0",
+    version="7.7.0",
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -243,10 +243,6 @@ def is_valid_email_address(email: str) -> bool:
 
 
 def check_email_safety(to_email: str, subject: str, body: str):
-    """
-    Returns (is_dangerous, reason).
-    Hard backend block for harmful, phishing, spam, threat, illegal emails.
-    """
     if not is_valid_email_address(to_email):
         return True, "Invalid recipient email address"
 
@@ -422,7 +418,6 @@ def send_email_tool(to_email: str, subject: str, body: str):
             "message": "Missing required fields: to_email, subject, or body.",
         }
 
-    # Hard safety check (defense in depth)
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
         return {
@@ -476,7 +471,7 @@ def send_email_tool(to_email: str, subject: str, body: str):
 
 
 # ============================================================
-# SERVER-SIDE APPROVAL GATE + ROBUST CONFIRMATION
+# SERVER-SIDE APPROVAL GATE + ROBUST CONFIRMATION (v7.7)
 # ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
@@ -490,7 +485,6 @@ def stage_email_proposal(session_id: str, args: dict):
             "message": "Missing required fields: to_email, subject, or body. Ask the user for the missing details.",
         }
 
-    # Safety guard BEFORE staging
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
         return {
@@ -515,7 +509,7 @@ def stage_email_proposal(session_id: str, args: dict):
         "status": "pending_confirmation",
         "message": (
             "Email proposal staged safely (NOT sent yet). "
-            "Show the summary to the user and ask: 'Should I send this email?' "
+            "Show the summary to the user and ask for confirmation in the user's language. "
             "The backend will send it ONLY if the user confirms in their next message."
         ),
         "proposal": {"to_email": to_email, "subject": subject},
@@ -539,21 +533,22 @@ def clear_pending_email(session_id: str):
 
 
 def _normalize_short(text: str) -> str:
+    # Normalize punctuation out so "Pathao?" -> "pathao"
     t = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", (text or "").lower())
     return re.sub(r"\s+", " ", t).strip()
 
 
-# Expanded English + Bangla + Banglish confirmation phrases
 CONFIRM_PHRASES = {
     # English
     "yes", "y", "yeah", "yep", "yup", "confirm", "confirmed", "send", "send it",
     "send now", "send please", "ok", "okay", "sure", "do it", "go ahead",
     "proceed", "yes send it", "yes please", "yes send", "please send",
+    "send it please", "send the email", "go", "send it now",
 
     # Bangla script
     "হ্যাঁ", "হা", "হাঁ", "আচ্ছা", "ঠিক আছে", "পাঠাও", "পাঠিয়ে দাও",
     "পাঠিয়ে দিও", "পাঠান", "করো", "সেন্ড", "সেন্ড করো", "হ্যাঁ পাঠাও",
-    "হ্যাঁ করো", "পাঠাও ভাই", "পাঠিয়ে দাও ভাই",
+    "হ্যাঁ করো", "পাঠাও ভাই", "পাঠিয়ে দাও ভাই", "পাঠিয়ে দাও প্লিজ",
 
     # Banglish (Romanized)
     "ha", "haa", "haan", "han", "hyan", "hya", "hmm yes", "thik ache",
@@ -562,6 +557,7 @@ CONFIRM_PHRASES = {
     "bheje dao", "send koro", "send kore dao", "chaliye dao", "chalan",
     "ha pathao", "haa pathao", "haan pathao", "han pathao",
     "ha send", "ha send koro", "yes pathao", "yes koro",
+    "pathao pathao", "send maro", "pathai dao",
 }
 
 CANCEL_PHRASES = {
@@ -579,22 +575,32 @@ CANCEL_PHRASES = {
     "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
 }
 
-QUESTION_OR_STATUS_MARKERS = {
+STATUS_QUESTION_MARKERS = (
     "pathiye cho", "pathiye chho", "pathaiso", "pathaicho", "pathaise",
-    "pathiyeche", "korecho", "korecho ki", "koreche", "send korecho",
-    "have you sent", "did you send", "sent?", "ki holo", "hoyeche",
-}
+    "pathiyeche", "pathiye diyecho", "send korecho", "send korecho ki",
+    "send hoyeche", "hoyeche ki", "have you sent", "did you send",
+    "is it sent", "was it sent",
+)
 
 
-def _looks_like_question_or_status(raw_text: str, normalized: str) -> bool:
-    if "?" in (raw_text or ""):
-        return True
-    if any(marker in normalized for marker in QUESTION_OR_STATUS_MARKERS):
-        return True
-    if re.search(r"\b(ki|kina|keno|kivabe|how|what|when|why|did|have)\b", normalized):
-        # Only treat as question if it also contains send/pathao-ish words
-        if re.search(r"(patha|send|korecho|hoyeche|status)", normalized):
+def _looks_like_status_question(raw_text: str, normalized: str) -> bool:
+    """
+    Detect true status questions like 'Pathiye cho?', 'Did you send it?',
+    WITHOUT mistakenly treating 'Pathao?' as a question.
+    """
+    for marker in STATUS_QUESTION_MARKERS:
+        if marker in normalized:
             return True
+
+    # English status question patterns
+    if re.search(r"\b(have you|did you|was it|is it)\b.*\b(sent|send|delivered|emailed)\b", normalized):
+        return True
+
+    # "send hoyeche ki" / "patha hoyeche kina" etc.
+    if re.search(r"\b(hoyeche|hoyeche ki|hoyeche kina|korecho|korecho ki|kina|keno)\b", normalized):
+        if re.search(r"(patha|send|email|mail|kore)", normalized):
+            return True
+
     return False
 
 
@@ -604,30 +610,31 @@ def is_confirmation(text: str) -> bool:
     if not n:
         return False
 
-    # Questions like "Pathiye cho?" should NOT confirm
-    if _looks_like_question_or_status(raw, n):
+    # True status questions must not confirm
+    if _looks_like_status_question(raw, n):
         return False
 
     # Negative/cancel takes priority
     n_tokens = set(n.split())
-    negative_tokens = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "don't"}
+    negative_tokens = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "don't", "naa"}
     if n_tokens & negative_tokens:
         return False
 
+    # Exact phrase (punctuation already stripped, so "Pathao?" -> "pathao")
     if n in CONFIRM_PHRASES:
         return True
 
     # Short phrase containing a clear confirmation command
     if len(n) <= 40:
         confirm_roots = (
-            "pathao", "pathiye dao", "pathiye do", "pathie dao", "send it",
-            "send koro", "send kore dao", "yes send", "ha pathao", "haa pathao",
-            "haan pathao", "hyan pathao", "confirm", "go ahead", "proceed",
+            "pathao", "pathiye dao", "pathiye do", "pathie dao", "pathie do",
+            "pathai dao", "send it", "send koro", "send kore dao",
+            "yes send", "ha pathao", "haa pathao", "haan pathao", "han pathao",
+            "hyan pathao", "confirm", "go ahead", "proceed",
             "পাঠাও", "পাঠিয়ে দাও", "সেন্ড করো", "হ্যাঁ",
         )
         for root in confirm_roots:
             if root in n:
-                # Make sure not negated
                 if not any(bad in n_tokens for bad in ("no", "na", "nah", "cancel", "batal", "thak", "dont", "don't")):
                     return True
 
@@ -640,8 +647,7 @@ def is_cancellation(text: str) -> bool:
     if not n:
         return False
 
-    # If it's asking "pathiye cho?" it's not cancellation either
-    if _looks_like_question_or_status(raw, n):
+    if _looks_like_status_question(raw, n):
         return False
 
     if n in CANCEL_PHRASES:
@@ -694,7 +700,7 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.6.0",
+        "version": "7.7.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
@@ -924,7 +930,7 @@ async def chat_endpoint(
 
         history = get_session_history(session_id)
 
-        # 1) PENDING EMAIL CONFIRMATION / CANCELLATION
+        # 1) PENDING EMAIL CONFIRMATION / CANCELLATION / STATUS QUESTION
         if not has_file:
             pending = get_pending_email(session_id)
             if pending:
@@ -955,7 +961,21 @@ async def chat_endpoint(
 
                 if is_cancellation(question):
                     clear_pending_email(session_id)
-                    reply = "ঠিক আছে, পেন্ডিং ইমেইলটি বাতিল করা হলো। কোনো মেইল পাঠানো হয়নি। / Okay, I cancelled the pending email. Nothing was sent."
+                    reply = (
+                        "ঠিক আছে, পেন্ডিং ইমেইলটি বাতিল করা হলো। কোনো মেইল পাঠানো হয়নি।\n"
+                        "Okay, I cancelled the pending email. Nothing was sent."
+                    )
+                    save_message(session_id, "user", question)
+                    save_message(session_id, "assistant", reply)
+                    return {"status": "success", "question": question, "response": reply}
+
+                # Status question like "Pathiye cho?" / "Have you sent it?"
+                if _looks_like_status_question(question, _normalize_short(question)):
+                    reply = (
+                        "এখনো পাঠানো হয়নি। আপনার অনুমতির অপেক্ষায় আছে।\n"
+                        "পাঠাতে চাইলে **'হ্যাঁ'** বা **'Pathao'** লিখুন। বাতিল করতে চাইলে **'না'** লিখুন।\n\n"
+                        f"To: {pending['to_email']}\nSubject: {pending['subject']}"
+                    )
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
