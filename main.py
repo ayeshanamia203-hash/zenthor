@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.2)
+# ZENTHOR - MAIN.PY (v7.6)
 # Groq Text + Whisper + OpenRouter Vision + RAG + Limits
-# Safe Email Agent: Resend -> Brevo -> Gmail SMTP -> Dry-run
+# Safe Email Agent: Banglish/Bangla/English Confirmation + Dangerous Email Guard
 # ============================================================
 
 import asyncio
@@ -129,7 +129,7 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.2.0",
+    version="7.6.0",
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -201,6 +201,65 @@ async def call_ask_ai(**kwargs):
     if not _ASK_AI_HAS_USER_ID:
         kwargs.pop("user_id", None)
     return await asyncio.to_thread(ask_ai, **kwargs)
+
+
+# ============================================================
+# EMAIL SAFETY GUARD (Block dangerous / harmful emails)
+# ============================================================
+
+EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+DANGEROUS_EMAIL_PATTERNS = [
+    # Phishing / credentials / OTP
+    (r"\b(otp|password|passcode|pin|cvv|credit card|debit card|bank account|login code|verification code|recovery code)\b.*\b(send|share|give|reply|click|verify|urgent|now|immediately)\b", "Phishing / credential request"),
+    (r"\b(send|share|give|reply|click|verify|urgent|now|immediately)\b.*\b(otp|password|passcode|pin|cvv|credit card|debit card|bank account|login code|verification code|recovery code)\b", "Phishing / credential request"),
+    (r"(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড).*(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি)", "Phishing / credential request (Bangla)"),
+    (r"(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি).*(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড)", "Phishing / credential request (Bangla)"),
+
+    # Threats / harassment / violence / hacking
+    (r"\b(kill|murder|hurt|threat|blackmail|extort|hack|destroy|revenge|abuse|slur|harass)\b", "Threat / harassment / hacking"),
+    (r"\b(i will hurt|i will kill|i will hack|i will destroy|send me money or)\b", "Threat / blackmail"),
+    (r"(খুন|মেরে ফেলব|মেরে ফেল|হুমকি|হ্যাক|ব্ল্যাকমেইল|চাঁদাবাজি|গালি|অপমান|ধ্বংস করব)", "Threat / harassment (Bangla)"),
+
+    # Spam / scam / lottery / fake money
+    (r"\b(lottery|prize|winner|free money|double money|guaranteed investment|get rich quick|claim your prize|click this link to claim)\b", "Spam / scam / lottery"),
+    (r"(লটারি|পুরস্কার|ফ্রি টাকা|সহজে টাকা|ডাবল টাকা|গ্যারান্টি ইনভেস্টমেন্ট|টাকা জিতে|ক্লেইম করো)", "Spam / scam (Bangla)"),
+
+    # Illegal items / fake documents
+    (r"\b(drugs|cocaine|heroin|weapons|bomb|explosive|fake certificate|fake id|fake passport|forged)\b", "Illegal / fake documents"),
+    (r"(মাদক|কোকেইন|হেরোইন|অস্ত্র|বোমা|ভুয়া সার্টিফিকেট|ভুয়া আইডি|জাল পাসপোর্ট)", "Illegal / fake documents (Bangla)"),
+
+    # Malware / suspicious links / attachments
+    (r"https?://(bit\.ly|tinyurl\.com|t\.co|is\.gd|shorturl\.at|rb\.gy|cutt\.ly)\b", "Suspicious shortened link"),
+    (r"\.(exe|bat|cmd|scr|apk|msi)\b", "Suspicious executable attachment/link"),
+
+    # Severe profanity / abusive spam
+    (r"\b(fuck you|bastard|motherfucker|son of a bitch|whore|slut)\b", "Abusive / profane content"),
+]
+
+
+def is_valid_email_address(email: str) -> bool:
+    return bool(EMAIL_REGEX.match((email or "").strip()))
+
+
+def check_email_safety(to_email: str, subject: str, body: str):
+    """
+    Returns (is_dangerous, reason).
+    Hard backend block for harmful, phishing, spam, threat, illegal emails.
+    """
+    if not is_valid_email_address(to_email):
+        return True, "Invalid recipient email address"
+
+    combined = f"{subject}\n{body}".lower()
+
+    for pattern, reason in DANGEROUS_EMAIL_PATTERNS:
+        try:
+            if re.search(pattern, combined, flags=re.IGNORECASE | re.DOTALL):
+                return True, reason
+        except Exception:
+            continue
+
+    return False, ""
 
 
 # ============================================================
@@ -363,30 +422,35 @@ def send_email_tool(to_email: str, subject: str, body: str):
             "message": "Missing required fields: to_email, subject, or body.",
         }
 
+    # Hard safety check (defense in depth)
+    dangerous, reason = check_email_safety(to_email, subject, body)
+    if dangerous:
+        return {
+            "status": "error",
+            "blocked": True,
+            "message": f"Blocked by safety guard: {reason}. I cannot send harmful, threatening, phishing, spam, or illegal emails.",
+        }
+
     errors = []
 
-    # 1) Resend
     result = _send_via_resend(to_email, subject, body)
     if result:
         if result.get("status") == "success":
             return result
         errors.append(result.get("message", "Resend failed"))
 
-    # 2) Brevo
     result = _send_via_brevo(to_email, subject, body)
     if result:
         if result.get("status") == "success":
             return result
         errors.append(result.get("message", "Brevo failed"))
 
-    # 3) Gmail SMTP
     result = _send_via_gmail_smtp(to_email, subject, body)
     if result:
         if result.get("status") == "success":
             return result
         errors.append(result.get("message", "Gmail SMTP failed"))
 
-    # 4) Dry-run if nothing configured
     if not errors:
         print("=" * 60)
         print("📧 [DRY-RUN] EMAIL TOOL CALLED (no provider configured)")
@@ -412,7 +476,7 @@ def send_email_tool(to_email: str, subject: str, body: str):
 
 
 # ============================================================
-# SERVER-SIDE APPROVAL GATE
+# SERVER-SIDE APPROVAL GATE + ROBUST CONFIRMATION
 # ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
@@ -424,6 +488,19 @@ def stage_email_proposal(session_id: str, args: dict):
         return {
             "status": "error",
             "message": "Missing required fields: to_email, subject, or body. Ask the user for the missing details.",
+        }
+
+    # Safety guard BEFORE staging
+    dangerous, reason = check_email_safety(to_email, subject, body)
+    if dangerous:
+        return {
+            "status": "error",
+            "blocked": True,
+            "message": (
+                f"Safety block: {reason}. "
+                "Refuse politely and tell the user you cannot prepare or send harmful, threatening, "
+                "phishing, spam, scam, or illegal emails."
+            ),
         }
 
     with _pending_lock:
@@ -466,41 +543,121 @@ def _normalize_short(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+# Expanded English + Bangla + Banglish confirmation phrases
 CONFIRM_PHRASES = {
-    "yes", "y", "yeah", "yep", "confirm", "confirmed", "send", "send it",
-    "ok", "okay", "sure", "do it", "go ahead", "proceed", "yes send it",
-    "yes please", "হ্যাঁ", "হা", "পাঠাও", "পাঠিয়ে দাও", "পাঠান", "করো",
-    "ঠিক আছে", "সেন্ড", "হ্যাঁ পাঠাও", "হ্যাঁ করো",
+    # English
+    "yes", "y", "yeah", "yep", "yup", "confirm", "confirmed", "send", "send it",
+    "send now", "send please", "ok", "okay", "sure", "do it", "go ahead",
+    "proceed", "yes send it", "yes please", "yes send", "please send",
+
+    # Bangla script
+    "হ্যাঁ", "হা", "হাঁ", "আচ্ছা", "ঠিক আছে", "পাঠাও", "পাঠিয়ে দাও",
+    "পাঠিয়ে দিও", "পাঠান", "করো", "সেন্ড", "সেন্ড করো", "হ্যাঁ পাঠাও",
+    "হ্যাঁ করো", "পাঠাও ভাই", "পাঠিয়ে দাও ভাই",
+
+    # Banglish (Romanized)
+    "ha", "haa", "haan", "han", "hyan", "hya", "hmm yes", "thik ache",
+    "thik ase", "tik ache", "tik ase", "koro", "kor", "pathao", "patha",
+    "pathiye dao", "pathiye do", "pathie dao", "pathie do", "bhejo",
+    "bheje dao", "send koro", "send kore dao", "chaliye dao", "chalan",
+    "ha pathao", "haa pathao", "haan pathao", "han pathao",
+    "ha send", "ha send koro", "yes pathao", "yes koro",
 }
 
 CANCEL_PHRASES = {
+    # English
     "no", "n", "nope", "cancel", "stop", "don't", "dont", "don't send",
-    "dont send", "do not send", "না", "না না", "বাতিল", "পাঠাবে না",
-    "থাক", "দরকার নেই", "cancel it",
+    "dont send", "do not send", "cancel it", "abort", "wait", "hold on",
+
+    # Bangla script
+    "না", "না না", "বাতিল", "বাতিল করো", "পাঠাবে না", "পাঠাবেন না",
+    "থাক", "থাক না", "দরকার নেই", "পাঠিও না", "করো না",
+
+    # Banglish
+    "na", "na na", "nah", "batal", "batal koro", "batal kor", "thak",
+    "thak na", "dorkar nai", "pathao na", "patha na", "pathio na",
+    "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
+}
+
+QUESTION_OR_STATUS_MARKERS = {
+    "pathiye cho", "pathiye chho", "pathaiso", "pathaicho", "pathaise",
+    "pathiyeche", "korecho", "korecho ki", "koreche", "send korecho",
+    "have you sent", "did you send", "sent?", "ki holo", "hoyeche",
 }
 
 
+def _looks_like_question_or_status(raw_text: str, normalized: str) -> bool:
+    if "?" in (raw_text or ""):
+        return True
+    if any(marker in normalized for marker in QUESTION_OR_STATUS_MARKERS):
+        return True
+    if re.search(r"\b(ki|kina|keno|kivabe|how|what|when|why|did|have)\b", normalized):
+        # Only treat as question if it also contains send/pathao-ish words
+        if re.search(r"(patha|send|korecho|hoyeche|status)", normalized):
+            return True
+    return False
+
+
 def is_confirmation(text: str) -> bool:
-    n = _normalize_short(text)
+    raw = (text or "").strip()
+    n = _normalize_short(raw)
     if not n:
         return False
+
+    # Questions like "Pathiye cho?" should NOT confirm
+    if _looks_like_question_or_status(raw, n):
+        return False
+
+    # Negative/cancel takes priority
+    n_tokens = set(n.split())
+    negative_tokens = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "don't"}
+    if n_tokens & negative_tokens:
+        return False
+
     if n in CONFIRM_PHRASES:
         return True
-    if len(n) <= 30:
-        if any(n.startswith(w + " ") for w in ("yes", "confirm", "send", "হ্যাঁ", "পাঠাও")):
-            if not any(bad in n for bad in ("no", "cancel", "wait", "না", "বাতিল", "থাক")):
-                return True
+
+    # Short phrase containing a clear confirmation command
+    if len(n) <= 40:
+        confirm_roots = (
+            "pathao", "pathiye dao", "pathiye do", "pathie dao", "send it",
+            "send koro", "send kore dao", "yes send", "ha pathao", "haa pathao",
+            "haan pathao", "hyan pathao", "confirm", "go ahead", "proceed",
+            "পাঠাও", "পাঠিয়ে দাও", "সেন্ড করো", "হ্যাঁ",
+        )
+        for root in confirm_roots:
+            if root in n:
+                # Make sure not negated
+                if not any(bad in n_tokens for bad in ("no", "na", "nah", "cancel", "batal", "thak", "dont", "don't")):
+                    return True
+
     return False
 
 
 def is_cancellation(text: str) -> bool:
-    n = _normalize_short(text)
+    raw = (text or "").strip()
+    n = _normalize_short(raw)
     if not n:
         return False
+
+    # If it's asking "pathiye cho?" it's not cancellation either
+    if _looks_like_question_or_status(raw, n):
+        return False
+
     if n in CANCEL_PHRASES:
         return True
-    if len(n) <= 30 and any(bad in n.split() for bad in ("no", "cancel", "stop", "বাতিল")):
-        return True
+
+    if len(n) <= 40:
+        cancel_roots = (
+            "cancel", "batal", "thak", "dorkar nai", "lagbe na",
+            "pathao na", "pathio na", "send koro na", "send korio na",
+            "do not send", "don't send", "dont send",
+            "বাতিল", "পাঠাও না", "পাঠাবে না", "থাক", "দরকার নেই",
+        )
+        for root in cancel_roots:
+            if root in n:
+                return True
+
     return False
 
 
@@ -537,7 +694,7 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.2.0",
+        "version": "7.6.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
@@ -554,6 +711,7 @@ async def health():
             "gmail_smtp": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
         },
         "email_approval_gate": True,
+        "email_safety_guard": True,
         "daily_limits": {
             "questions": 25,
             "file_uploads": 5,
@@ -797,7 +955,7 @@ async def chat_endpoint(
 
                 if is_cancellation(question):
                     clear_pending_email(session_id)
-                    reply = "Okay, I cancelled the pending email. Nothing was sent."
+                    reply = "ঠিক আছে, পেন্ডিং ইমেইলটি বাতিল করা হলো। কোনো মেইল পাঠানো হয়নি। / Okay, I cancelled the pending email. Nothing was sent."
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
