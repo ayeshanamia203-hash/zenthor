@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.5)
+# ZENTHOR - AI BRAIN (v7.6)
 # Groq + Serper Search Tool + Read URL Tool + Safe Email Agent
-# + Strict Source Citation + Auto Source Footer
+# + Multilingual Source Footer (Bangla/English/Spanish/Arabic/etc.)
 # ============================================================
 
 import html
@@ -123,6 +123,9 @@ CURRENT_KEYWORDS = [
     "valuation", "score", "ranking", "weather", "release date",
     "আজ", "এখন", "বর্তমান", "সর্বশেষ", "খবর", "আপডেট", "দাম",
     "মূল্য", "নেট ওয়ার্থ", "আবহাওয়া", "স্কোর", "র‍্যাংক",
+    # Spanish / Arabic quick hints
+    "noticia", "noticias", "hoy", "últimas", "ultimas", "precio",
+    "أخبار", "اليوم", "آخر", "سعر", "الطقس",
 ]
 
 
@@ -194,7 +197,6 @@ def format_search_results(data: dict) -> str:
 
 
 def _extract_sources_from_serper(data: dict) -> list:
-    """Return list of {'title': ..., 'url': ...} from Serper response."""
     sources = []
     organic = data.get("organic") or []
     for item in organic[:SERPER_RESULTS]:
@@ -293,7 +295,7 @@ def run_read_url_tool(url: str) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             content_type = (resp.headers.get("Content-Type") or "").lower()
-            raw_bytes = resp.read(500_000)  # 500KB cap
+            raw_bytes = resp.read(500_000)
             charset = resp.headers.get_content_charset() or "utf-8"
         raw_text = raw_bytes.decode(charset, errors="ignore")
 
@@ -399,10 +401,11 @@ When you use web_search or read_url results:
 1. ALWAYS include the source name AND a clickable Markdown link in your answer.
    Correct example:
    "...বিস্তারিত জানা গেছে [BBC News](https://www.bbc.com/news/articles/c3pw4glkp202o) থেকে।"
+   or in Spanish: "Fuente: [20minutos.es](https://...)"
 2. Do NOT write only "[1]" or "[2]" without a Markdown URL link.
 3. If you read a URL with read_url, cite its page title and URL using Markdown link.
 4. Never invent a URL or source. Only cite URLs that actually appeared in tool results.
-5. For Bangla responses, you may write "সূত্র:" or inline "[সূত্র: BBC News](url)".
+5. Always write the source label in the SAME language as the user's question.
 """
     return prompt
 
@@ -448,7 +451,7 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
-# SOURCE FOOTER HELPERS
+# SOURCE FOOTER HELPERS (MULTILINGUAL)
 # ============================================================
 
 def _dedupe_sources(sources: list) -> list:
@@ -468,7 +471,45 @@ def _dedupe_sources(sources: list) -> list:
     return result
 
 
-def _append_source_footer(answer: str, sources: list) -> str:
+def _footer_label_for_question(question: str) -> str:
+    q_raw = question or ""
+    q = q_raw.lower()
+
+    # Arabic script
+    if re.search(r"[\u0600-\u06FF]", q_raw):
+        return "**المصادر:**"
+
+    # Bangla script
+    if re.search(r"[\u0980-\u09FF]", q_raw):
+        return "**সূত্র:**"
+
+    # Spanish hints
+    spanish_hints = [
+        "¿", "¡", "qué", "que es", "cuál", "cual", "noticia", "noticias",
+        "hoy", "cómo", "como está", "escribe", "correo", "mañana",
+        "gracias", "por favor", "inteligencia", "últimas", "ultimas",
+        "cuéntame", "dime", "buscar", "busca",
+    ]
+    if any(h in q for h in spanish_hints):
+        return "**Fuentes:**"
+
+    # French hints
+    if any(h in q for h in ("quelle", "aujourd", "bonjour", "merci", "nouvelles", "écris", "ecris")):
+        return "**Sources :**"
+
+    # German hints
+    if any(h in q for h in ("was ist", "heute", "nachrichten", "danke", "bitte", "schreibe")):
+        return "**Quellen:**"
+
+    # Hindi (Devanagari)
+    if re.search(r"[\u0900-\u097F]", q_raw):
+        return "**स्रोत:**"
+
+    # Default English
+    return "**Sources:**"
+
+
+def _append_source_footer(answer: str, sources: list, question: str = "") -> str:
     if not answer or not sources:
         return answer
 
@@ -476,7 +517,6 @@ def _append_source_footer(answer: str, sources: list) -> str:
     if not deduped:
         return answer
 
-    # If the answer already contains all/most URLs, still ensure clickable links exist.
     missing = []
     for src in deduped:
         url = src["url"]
@@ -486,7 +526,8 @@ def _append_source_footer(answer: str, sources: list) -> str:
     if not missing:
         return answer
 
-    footer_lines = ["", "---", "**সূত্র / Sources:**"]
+    label = _footer_label_for_question(question)
+    footer_lines = ["", "---", label]
     for src in missing:
         safe_title = src["title"].replace("[", "(").replace("]", ")")
         footer_lines.append(f"- [{safe_title}]({src['url']})")
@@ -508,7 +549,12 @@ def _exec_tool_local(tool_name, args, fallback_executor):
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
 
 
-def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE):
+def _run_agent_loop(
+    messages,
+    tool_executor,
+    base_temperature=DEFAULT_TEMPERATURE,
+    user_question="",
+):
     max_iterations = max(5, MAX_AGENT_ITERATIONS or 4)
     collected_sources = []
     read_urls_used = set()
@@ -530,13 +576,12 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
             content = (message_obj.content or "").strip()
             if not content:
                 return None, "Empty response."
-            # Prefer actually-read URLs; if none were read, use top search results
             final_sources = []
             if read_urls_used:
                 final_sources = [s for s in collected_sources if s["url"] in read_urls_used]
             if not final_sources:
                 final_sources = collected_sources
-            content = _append_source_footer(content, final_sources)
+            content = _append_source_footer(content, final_sources, user_question)
             return content, None
 
         messages.append({
@@ -570,7 +615,6 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
 
             print(f"📋 Result: {str(result)[:200]}")
 
-            # Track sources from tools
             if tool_name == "read_url" and isinstance(result, dict) and result.get("status") == "success":
                 url = result.get("url")
                 if url:
@@ -612,7 +656,6 @@ def ask_ai(
         if not final_question:
             return "Please enter a message."
 
-        # RAG only if no explicit document context_text
         rag_context = ""
         if RAG_AVAILABLE and use_rag and not context_text and rag is not None:
             try:
@@ -622,7 +665,6 @@ def ask_ai(
             except Exception as e:
                 print(f"RAG ERROR: {e}")
 
-        # Dynamic temperature
         if rag_context or context_text or needs_web_search(final_question):
             base_temperature = FACTUAL_TEMPERATURE
         else:
@@ -652,7 +694,12 @@ User request:
         messages.append({"role": "user", "content": final_prompt})
 
         if tool_executor is not None:
-            answer, error = _run_agent_loop(messages, tool_executor, base_temperature=base_temperature)
+            answer, error = _run_agent_loop(
+                messages,
+                tool_executor,
+                base_temperature=base_temperature,
+                user_question=final_question,
+            )
         else:
             answer, error = _ask_groq(messages, temperature=base_temperature)
 
