@@ -340,7 +340,7 @@ DATA_DB_PATH = os.environ.get("DATA_DB_PATH", "zenthor_data.db")
 # ============================================================
 
 MAX_AGENT_ACTIONS = 5
-MAX_AGENT_ITERATIONS = 4
+MAX_AGENT_ITERATIONS = 10
 PENDING_EMAIL_TTL_SECONDS = int(os.environ.get("PENDING_EMAIL_TTL_SECONDS", "600"))
 
 
