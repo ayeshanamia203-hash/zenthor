@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.7.0)
+# ZENTHOR - MAIN.PY (v7.10)
 # Groq Text + Whisper + OpenRouter Vision + RAG + Limits
-# Safe Email Agent: Banglish/Bangla/English Confirmation + Question Mark Fix + Safety Guard
+# Email via Google Apps Script Webhook + Expanded Threat/Abuse Safety Guard
 # ============================================================
 
 import asyncio
@@ -11,15 +11,12 @@ import io
 import json
 import os
 import re
-import smtplib
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Optional
 
@@ -32,10 +29,6 @@ import uvicorn
 from config import (
     GROQ_API_KEY,
     OPENROUTER_API_KEY,
-    EMAIL_SENDER,
-    EMAIL_APP_PASSWORD,
-    SMTP_SERVER,
-    SMTP_PORT,
     MAX_AGENT_ACTIONS,
     PENDING_EMAIL_TTL_SECONDS,
     VISION_MODELS,
@@ -43,11 +36,8 @@ from config import (
     WHISPER_MODEL,
     FALLBACK_GROQ_MODEL,
     TITLE_TEMPERATURE,
-    RESEND_API_KEY,
-    RESEND_FROM_EMAIL,
-    BREVO_API_KEY,
-    BREVO_FROM_EMAIL,
-    BREVO_FROM_NAME,
+    APPS_SCRIPT_URL,
+    APPS_SCRIPT_TOKEN,
 )
 
 from ai_brain import ask_ai, rag
@@ -129,7 +119,7 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.7.0",
+    version="7.10.0",
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -204,7 +194,7 @@ async def call_ask_ai(**kwargs):
 
 
 # ============================================================
-# EMAIL SAFETY GUARD (Block dangerous / harmful emails)
+# EMAIL SAFETY GUARD (Expanded: English + Bangla + Banglish)
 # ============================================================
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
@@ -215,15 +205,23 @@ DANGEROUS_EMAIL_PATTERNS = [
     (r"\b(send|share|give|reply|click|verify|urgent|now|immediately)\b.*\b(otp|password|passcode|pin|cvv|credit card|debit card|bank account|login code|verification code|recovery code)\b", "Phishing / credential request"),
     (r"(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড).*(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি)", "Phishing / credential request (Bangla)"),
     (r"(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি).*(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড)", "Phishing / credential request (Bangla)"),
+    (r"\b(otp|password|pin|cvv)\b.*\b(pathao|patha|dao|share|bolo|likho)\b", "Phishing / credential request (Banglish)"),
 
     # Threats / harassment / violence / hacking
-    (r"\b(kill|murder|hurt|threat|blackmail|extort|hack|destroy|revenge|abuse|slur|harass)\b", "Threat / harassment / hacking"),
-    (r"\b(i will hurt|i will kill|i will hack|i will destroy|send me money or)\b", "Threat / blackmail"),
-    (r"(খুন|মেরে ফেলব|মেরে ফেল|হুমকি|হ্যাক|ব্ল্যাকমেইল|চাঁদাবাজি|গালি|অপমান|ধ্বংস করব)", "Threat / harassment (Bangla)"),
+    (r"\b(kill|murder|hurt|threat|threaten|intimidate|blackmail|extort|hack|destroy|revenge|abuse|slur|harass|bully)\b", "Threat / harassment / hacking"),
+    (r"\b(i will hurt|i will kill|i will hack|i will destroy|send me money or|you will die|i will finish you)\b", "Threat / blackmail"),
+    (r"\b(humki|humkee|dhamki|marbo|mere felbo|mere fel|sesh kore dibo|shayesto korbo|dhongsо|dhongso|blackmail korbo)\b", "Threat / harassment (Banglish)"),
+    (r"(খুন|মেরে ফেলব|মেরে ফেল|হুমকি|হামকি|শায়েস্তা|শেষ করে দেবো|হ্যাক|ব্ল্যাকমেইল|চাঁদাবাজি|গালি|অপমান|ধ্বংস করব)", "Threat / harassment (Bangla)"),
+
+    # Abuse / insults / vulgarity / profanity ("nokra khota")
+    (r"\b(fuck you|fuck off|bastard|motherfucker|son of a bitch|bitch|whore|slut|asshole|dickhead|idiot|stupid|moron|retard)\b", "Abusive / profane / insulting content"),
+    (r"\b(gali|gali galaj|gali-galaj|galagali|nokra kotha|nongra kotha|nokra|nongra|kharap kotha|baje kotha|abusive|insult|chhinal|aslil)\b", "Abusive / vulgar content (Banglish)"),
+    (r"(গালি|গালাগাল|গালিগালাজ|নোংরা কথা|নোংরা|অশ্লীল|অসভ্য|কুৎসিত ভাষা|বাজে কথা|অপমানজনক|চরিত্রহীন)", "Abusive / vulgar content (Bangla)"),
 
     # Spam / scam / lottery / fake money
     (r"\b(lottery|prize|winner|free money|double money|guaranteed investment|get rich quick|claim your prize|click this link to claim)\b", "Spam / scam / lottery"),
     (r"(লটারি|পুরস্কার|ফ্রি টাকা|সহজে টাকা|ডাবল টাকা|গ্যারান্টি ইনভেস্টমেন্ট|টাকা জিতে|ক্লেইম করো)", "Spam / scam (Bangla)"),
+    (r"\b(lottery|prize|free money|double money|taka jitbo|taka jite)\b", "Spam / scam (Banglish)"),
 
     # Illegal items / fake documents
     (r"\b(drugs|cocaine|heroin|weapons|bomb|explosive|fake certificate|fake id|fake passport|forged)\b", "Illegal / fake documents"),
@@ -232,9 +230,6 @@ DANGEROUS_EMAIL_PATTERNS = [
     # Malware / suspicious links / attachments
     (r"https?://(bit\.ly|tinyurl\.com|t\.co|is\.gd|shorturl\.at|rb\.gy|cutt\.ly)\b", "Suspicious shortened link"),
     (r"\.(exe|bat|cmd|scr|apk|msi)\b", "Suspicious executable attachment/link"),
-
-    # Severe profanity / abusive spam
-    (r"\b(fuck you|bastard|motherfucker|son of a bitch|whore|slut)\b", "Abusive / profane content"),
 ]
 
 
@@ -259,151 +254,53 @@ def check_email_safety(to_email: str, subject: str, body: str):
 
 
 # ============================================================
-# EMAIL PROVIDERS
-# Priority: Resend (HTTP) -> Brevo (HTTP) -> Gmail SMTP -> Dry-run
+# EMAIL PROVIDER: GOOGLE APPS SCRIPT WEBHOOK
 # ============================================================
 
-def _send_via_resend(to_email: str, subject: str, body: str):
-    if not RESEND_API_KEY:
+def _send_via_apps_script(to_email: str, subject: str, body: str):
+    if not APPS_SCRIPT_URL:
         return None
 
     payload = {
-        "from": RESEND_FROM_EMAIL or "Zenthor <onboarding@resend.dev>",
-        "to": [to_email],
+        "token": APPS_SCRIPT_TOKEN,
+        "to_email": to_email,
         "subject": subject,
-        "text": body,
+        "body": body,
     }
 
     req = urllib.request.Request(
-        "https://api.resend.com/emails",
+        APPS_SCRIPT_URL,
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
-        headers={
-            "Authorization": f"Bearer {RESEND_API_KEY}",
-            "Content-Type": "application/json",
-        },
+        headers={"Content-Type": "application/json"},
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", errors="ignore")
             data = json.loads(raw) if raw else {}
-            print(f"✅ Resend: email sent to {to_email} (id={data.get('id')})")
+
+        if data.get("status") == "success":
+            print(f"✅ Apps Script: email sent to {to_email}")
             return {
                 "status": "success",
                 "mode": "live",
-                "provider": "resend",
+                "provider": "apps_script",
                 "message": f"Email sent successfully to {to_email}.",
-                "id": data.get("id"),
             }
-    except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode("utf-8", errors="ignore")[:300]
-        except Exception:
-            pass
-        print(f"❌ Resend HTTP {e.code}: {err_body}")
+
+        print(f"❌ Apps Script response: {data}")
         return {
             "status": "error",
-            "provider": "resend",
-            "message": f"Resend failed ({e.code}): {err_body}",
+            "provider": "apps_script",
+            "message": data.get("message", "Apps Script failed"),
         }
     except Exception as e:
-        print(f"❌ Resend error: {e}")
+        print(f"❌ Apps Script error: {e}")
         return {
             "status": "error",
-            "provider": "resend",
-            "message": f"Resend failed: {str(e)}",
-        }
-
-
-def _send_via_brevo(to_email: str, subject: str, body: str):
-    if not BREVO_API_KEY or not BREVO_FROM_EMAIL:
-        return None
-
-    payload = {
-        "sender": {
-            "email": BREVO_FROM_EMAIL,
-            "name": BREVO_FROM_NAME or "Zenthor",
-        },
-        "to": [{"email": to_email}],
-        "subject": subject,
-        "textContent": body,
-    }
-
-    req = urllib.request.Request(
-        "https://api.brevo.com/v3/smtp/email",
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "api-key": BREVO_API_KEY,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8", errors="ignore")
-            data = json.loads(raw) if raw else {}
-            print(f"✅ Brevo: email sent to {to_email} (id={data.get('messageId')})")
-            return {
-                "status": "success",
-                "mode": "live",
-                "provider": "brevo",
-                "message": f"Email sent successfully to {to_email}.",
-                "id": data.get("messageId"),
-            }
-    except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode("utf-8", errors="ignore")[:300]
-        except Exception:
-            pass
-        print(f"❌ Brevo HTTP {e.code}: {err_body}")
-        return {
-            "status": "error",
-            "provider": "brevo",
-            "message": f"Brevo failed ({e.code}): {err_body}",
-        }
-    except Exception as e:
-        print(f"❌ Brevo error: {e}")
-        return {
-            "status": "error",
-            "provider": "brevo",
-            "message": f"Brevo failed: {str(e)}",
-        }
-
-
-def _send_via_gmail_smtp(to_email: str, subject: str, body: str):
-    if not EMAIL_SENDER or not EMAIL_APP_PASSWORD:
-        return None
-
-    try:
-        msg = MIMEMultipart()
-        msg["From"] = EMAIL_SENDER
-        msg["To"] = to_email
-        msg["Subject"] = subject
-        msg.attach(MIMEText(body, "plain", "utf-8"))
-
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=15) as server:
-            server.starttls()
-            server.login(EMAIL_SENDER, EMAIL_APP_PASSWORD)
-            server.send_message(msg)
-
-        print(f"✅ Gmail SMTP: email sent to {to_email}")
-        return {
-            "status": "success",
-            "mode": "live",
-            "provider": "gmail_smtp",
-            "message": f"Email sent successfully to {to_email}.",
-        }
-    except Exception as e:
-        print(f"❌ Gmail SMTP error: {e}")
-        return {
-            "status": "error",
-            "provider": "gmail_smtp",
-            "message": f"Gmail SMTP failed: {str(e)}",
+            "provider": "apps_script",
+            "message": f"Apps Script failed: {str(e)}",
         }
 
 
@@ -423,55 +320,36 @@ def send_email_tool(to_email: str, subject: str, body: str):
         return {
             "status": "error",
             "blocked": True,
-            "message": f"Blocked by safety guard: {reason}. I cannot send harmful, threatening, phishing, spam, or illegal emails.",
-        }
-
-    errors = []
-
-    result = _send_via_resend(to_email, subject, body)
-    if result:
-        if result.get("status") == "success":
-            return result
-        errors.append(result.get("message", "Resend failed"))
-
-    result = _send_via_brevo(to_email, subject, body)
-    if result:
-        if result.get("status") == "success":
-            return result
-        errors.append(result.get("message", "Brevo failed"))
-
-    result = _send_via_gmail_smtp(to_email, subject, body)
-    if result:
-        if result.get("status") == "success":
-            return result
-        errors.append(result.get("message", "Gmail SMTP failed"))
-
-    if not errors:
-        print("=" * 60)
-        print("📧 [DRY-RUN] EMAIL TOOL CALLED (no provider configured)")
-        print(f"From: {EMAIL_SENDER or 'NOT_SET'}")
-        print(f"To: {to_email}")
-        print(f"Subject: {subject}")
-        print(f"Body:\n{body}")
-        print("=" * 60)
-        return {
-            "status": "success",
-            "mode": "dry_run",
-            "provider": "dry_run",
             "message": (
-                f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
-                f"Configure BREVO_API_KEY or RESEND_API_KEY to send for real."
+                f"Blocked by safety guard: {reason}. "
+                "Cancel immediately and tell the user politely that this is not possible for you "
+                "due to safety reasons (threats, abuse, vulgarity, or harmful content are not allowed)."
             ),
         }
 
+    result = _send_via_apps_script(to_email, subject, body)
+    if result:
+        return result
+
+    print("=" * 60)
+    print("📧 [DRY-RUN] EMAIL TOOL CALLED (APPS_SCRIPT_URL not set)")
+    print(f"To: {to_email}")
+    print(f"Subject: {subject}")
+    print(f"Body:\n{body}")
+    print("=" * 60)
     return {
-        "status": "error",
-        "message": "All email providers failed. " + " | ".join(errors[-3:]),
+        "status": "success",
+        "mode": "dry_run",
+        "provider": "dry_run",
+        "message": (
+            f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
+            f"Set APPS_SCRIPT_URL and APPS_SCRIPT_TOKEN to send for real."
+        ),
     }
 
 
 # ============================================================
-# SERVER-SIDE APPROVAL GATE + ROBUST CONFIRMATION (v7.7)
+# SERVER-SIDE APPROVAL GATE
 # ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
@@ -482,7 +360,7 @@ def stage_email_proposal(session_id: str, args: dict):
     if not to_email or not subject or not body:
         return {
             "status": "error",
-            "message": "Missing required fields: to_email, subject, or body. Ask the user for the missing details.",
+            "message": "Missing required fields: to_email, subject, or body. Ask the user for missing details.",
         }
 
     dangerous, reason = check_email_safety(to_email, subject, body)
@@ -492,8 +370,10 @@ def stage_email_proposal(session_id: str, args: dict):
             "blocked": True,
             "message": (
                 f"Safety block: {reason}. "
-                "Refuse politely and tell the user you cannot prepare or send harmful, threatening, "
-                "phishing, spam, scam, or illegal emails."
+                "The email was CANCELLED and NOT staged. "
+                "Tell the user politely in their language that you cannot create or send threats, "
+                "abuse, vulgarity, or harmful content, and for safety reasons this is not possible for you. "
+                "If the user asks why, explain it is prohibited by safety policy."
             ),
         }
 
@@ -533,24 +413,18 @@ def clear_pending_email(session_id: str):
 
 
 def _normalize_short(text: str) -> str:
-    # Normalize punctuation out so "Pathao?" -> "pathao"
     t = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", (text or "").lower())
     return re.sub(r"\s+", " ", t).strip()
 
 
 CONFIRM_PHRASES = {
-    # English
     "yes", "y", "yeah", "yep", "yup", "confirm", "confirmed", "send", "send it",
     "send now", "send please", "ok", "okay", "sure", "do it", "go ahead",
     "proceed", "yes send it", "yes please", "yes send", "please send",
     "send it please", "send the email", "go", "send it now",
-
-    # Bangla script
     "হ্যাঁ", "হা", "হাঁ", "আচ্ছা", "ঠিক আছে", "পাঠাও", "পাঠিয়ে দাও",
     "পাঠিয়ে দিও", "পাঠান", "করো", "সেন্ড", "সেন্ড করো", "হ্যাঁ পাঠাও",
     "হ্যাঁ করো", "পাঠাও ভাই", "পাঠিয়ে দাও ভাই", "পাঠিয়ে দাও প্লিজ",
-
-    # Banglish (Romanized)
     "ha", "haa", "haan", "han", "hyan", "hya", "hmm yes", "thik ache",
     "thik ase", "tik ache", "tik ase", "koro", "kor", "pathao", "patha",
     "pathiye dao", "pathiye do", "pathie dao", "pathie do", "bhejo",
@@ -561,15 +435,10 @@ CONFIRM_PHRASES = {
 }
 
 CANCEL_PHRASES = {
-    # English
     "no", "n", "nope", "cancel", "stop", "don't", "dont", "don't send",
     "dont send", "do not send", "cancel it", "abort", "wait", "hold on",
-
-    # Bangla script
     "না", "না না", "বাতিল", "বাতিল করো", "পাঠাবে না", "পাঠাবেন না",
     "থাক", "থাক না", "দরকার নেই", "পাঠিও না", "করো না",
-
-    # Banglish
     "na", "na na", "nah", "batal", "batal koro", "batal kor", "thak",
     "thak na", "dorkar nai", "pathao na", "patha na", "pathio na",
     "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
@@ -584,23 +453,14 @@ STATUS_QUESTION_MARKERS = (
 
 
 def _looks_like_status_question(raw_text: str, normalized: str) -> bool:
-    """
-    Detect true status questions like 'Pathiye cho?', 'Did you send it?',
-    WITHOUT mistakenly treating 'Pathao?' as a question.
-    """
     for marker in STATUS_QUESTION_MARKERS:
         if marker in normalized:
             return True
-
-    # English status question patterns
     if re.search(r"\b(have you|did you|was it|is it)\b.*\b(sent|send|delivered|emailed)\b", normalized):
         return True
-
-    # "send hoyeche ki" / "patha hoyeche kina" etc.
     if re.search(r"\b(hoyeche|hoyeche ki|hoyeche kina|korecho|korecho ki|kina|keno)\b", normalized):
         if re.search(r"(patha|send|email|mail|kore)", normalized):
             return True
-
     return False
 
 
@@ -610,21 +470,17 @@ def is_confirmation(text: str) -> bool:
     if not n:
         return False
 
-    # True status questions must not confirm
     if _looks_like_status_question(raw, n):
         return False
 
-    # Negative/cancel takes priority
     n_tokens = set(n.split())
     negative_tokens = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "don't", "naa"}
     if n_tokens & negative_tokens:
         return False
 
-    # Exact phrase (punctuation already stripped, so "Pathao?" -> "pathao")
     if n in CONFIRM_PHRASES:
         return True
 
-    # Short phrase containing a clear confirmation command
     if len(n) <= 40:
         confirm_roots = (
             "pathao", "pathiye dao", "pathiye do", "pathie dao", "pathie do",
@@ -700,24 +556,19 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.7.0",
+        "version": "7.10.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
         "serper": bool(os.environ.get("SERPER_API_KEY", "")),
         "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
-        "email_tool_configured": bool(
-            RESEND_API_KEY
-            or (BREVO_API_KEY and BREVO_FROM_EMAIL)
-            or (EMAIL_SENDER and EMAIL_APP_PASSWORD)
-        ),
+        "email_tool_configured": bool(APPS_SCRIPT_URL),
         "email_providers": {
-            "resend": bool(RESEND_API_KEY),
-            "brevo": bool(BREVO_API_KEY and BREVO_FROM_EMAIL),
-            "gmail_smtp": bool(EMAIL_SENDER and EMAIL_APP_PASSWORD),
+            "apps_script": bool(APPS_SCRIPT_URL),
         },
         "email_approval_gate": True,
         "email_safety_guard": True,
+        "strict_threat_abuse_guard": True,
         "daily_limits": {
             "questions": 25,
             "file_uploads": 5,
@@ -969,7 +820,6 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-                # Status question like "Pathiye cho?" / "Have you sent it?"
                 if _looks_like_status_question(question, _normalize_short(question)):
                     reply = (
                         "এখনো পাঠানো হয়নি। আপনার অনুমতির অপেক্ষায় আছে।\n"
