@@ -1,8 +1,6 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.10)
-# Global Agentic Tools + Compact JSON Trim + Safe Tool Recovery
-# Tools: web_search, read_url, http_fetch_json,
-#        run_python, create_artifact_file, send_email
+# ZENTHOR - AI BRAIN (v7.11)
+# Reliable Tool Calling + Auto Retry on JSON Failure
 # ============================================================
 
 import ast
@@ -37,10 +35,6 @@ from config import (
     MAX_HISTORY_MESSAGES,
     MAX_AGENT_ITERATIONS,
 )
-
-# ============================================================
-# RAG ENGINE
-# ============================================================
 
 rag = None
 RAG_AVAILABLE = False
@@ -102,9 +96,10 @@ TOOLS = [
         "function": {
             "name": "run_python",
             "description": (
-                "Run short safe Python (<15 lines) for exact math/data analysis. "
-                "Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io. "
-                "Do NOT paste raw JSON strings inside code. Always print() the final result."
+                "Run short safe Python for exact math/data analysis. "
+                "Write code in ONE SINGLE LINE using semicolons (;). "
+                "NO newlines, NO triple quotes, NO raw JSON pasted inside. "
+                "Always print() final result."
             ),
             "parameters": {
                 "type": "object",
@@ -117,7 +112,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "create_artifact_file",
-            "description": "Create downloadable HTML/CSV/SVG/MD/JSON/TXT file and return public URL.",
+            "description": "Create downloadable HTML/CSV/SVG/MD/JSON/TXT file and return public URL. Keep content concise.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -358,7 +353,7 @@ def run_read_url_tool(url: str) -> dict:
 
 
 # ============================================================
-# COMPACT JSON TRIMMER (removes noisy URL fields)
+# COMPACT JSON TRIMMER
 # ============================================================
 
 NOISE_KEYS = {
@@ -367,21 +362,21 @@ NOISE_KEYS = {
     "subscriptions_url", "organizations_url", "repos_url",
     "events_url", "received_events_url", "forks_url", "keys_url",
     "collaborators_url", "teams_url", "hooks_url", "issue_events_url",
-    "events_url", "assignees_url", "branches_url", "tags_url",
-    "blobs_url", "git_tags_url", "git_refs_url", "trees_url",
-    "statuses_url", "languages_url", "stargazers_url",
-    "contributors_url", "subscribers_url", "subscription_url",
-    "commits_url", "git_commits_url", "comments_url",
-    "issue_comment_url", "contents_url", "compare_url",
-    "merges_url", "archive_url", "downloads_url", "issues_url",
-    "pulls_url", "milestones_url", "notifications_url", "labels_url",
-    "releases_url", "deployments_url", "git_url", "ssh_url",
-    "clone_url", "svn_url", "homepage", "has_pages", "disabled",
-    "archived", "visibility", "default_branch", "permissions",
+    "assignees_url", "branches_url", "tags_url", "blobs_url",
+    "git_tags_url", "git_refs_url", "trees_url", "statuses_url",
+    "languages_url", "stargazers_url", "contributors_url",
+    "subscribers_url", "subscription_url", "commits_url",
+    "git_commits_url", "comments_url", "issue_comment_url",
+    "contents_url", "compare_url", "merges_url", "archive_url",
+    "downloads_url", "issues_url", "pulls_url", "milestones_url",
+    "notifications_url", "labels_url", "releases_url",
+    "deployments_url", "git_url", "ssh_url", "clone_url", "svn_url",
+    "homepage", "has_pages", "disabled", "archived", "visibility",
+    "default_branch", "permissions",
 }
 
 
-def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 10, max_keys: int = 12, max_str: int = 180):
+def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 10, max_keys: int = 10, max_str: int = 150):
     if depth > 4:
         return "..."
     if isinstance(obj, dict):
@@ -431,8 +426,7 @@ def run_http_fetch_json_tool(url: str) -> dict:
         return {"status": "error", "message": "Empty URL."}
 
     raw_bytes, content_type, charset, err = _fetch_url_bytes(
-        url,
-        "application/json, application/rss+xml, application/xml, text/plain, */*",
+        url, "application/json, application/rss+xml, application/xml, text/plain, */*"
     )
     if err:
         return {"status": "error", "message": err}
@@ -445,16 +439,16 @@ def run_http_fetch_json_tool(url: str) -> dict:
         parsed = json.loads(raw_text)
         trimmed = _trim_json_for_llm(parsed)
         pretty = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-        if len(pretty) > 2800:
-            pretty = pretty[:2800] + "...[truncated]"
+        if len(pretty) > 2500:
+            pretty = pretty[:2500] + "...[truncated]"
         return {
             "status": "success",
             "url": url,
             "content_type": "json",
             "data": pretty,
             "hint": (
-                "This is compact trimmed JSON. Do NOT paste raw JSON into run_python. "
-                "Extract short values (names, numbers) and keep Python code under 15 lines."
+                "Compact trimmed JSON. Do NOT paste raw JSON into run_python. "
+                "Extract short values and write Python in ONE single line with semicolons."
             ),
         }
     except Exception:
@@ -505,8 +499,8 @@ BANNED_PY_NAMES = {
 
 
 def _validate_python_code(code: str) -> tuple[bool, str]:
-    if not code or len(code) > 3500:
-        return False, "Code empty or too long (max 3500 chars). Keep it under 15 lines."
+    if not code or len(code) > 3000:
+        return False, "Code empty or too long. Keep it under 12 lines / 3000 chars."
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
@@ -516,7 +510,7 @@ def _validate_python_code(code: str) -> tuple[bool, str]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] not in ALLOWED_PY_IMPORTS:
-                    return False, f"Import not allowed: {alias.name}. Allowed: {sorted(ALLOWED_PY_IMPORTS)}"
+                    return False, f"Import not allowed: {alias.name}"
         elif isinstance(node, ast.ImportFrom):
             if (node.module or "").split(".")[0] not in ALLOWED_PY_IMPORTS:
                 return False, f"Import not allowed: {node.module}"
@@ -544,7 +538,7 @@ def run_python_tool(code: str) -> dict:
             env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"},
         )
     except subprocess.TimeoutExpired:
-        return {"status": "error", "message": "Python timed out after 6s."}
+        return {"status": "error", "message": "Python timed out."}
     except Exception as e:
         return {"status": "error", "message": f"Run failed: {e}"}
 
@@ -577,18 +571,25 @@ def get_available_models():
 def choose_models():
     available = get_available_models()
     preferred = []
-    for m in [PRIMARY_GROQ_MODEL, FALLBACK_GROQ_MODEL, "llama-3.3-70b-versatile"]:
+    for m in [
+        PRIMARY_GROQ_MODEL,
+        FALLBACK_GROQ_MODEL,
+        "llama-3.3-70b-versatile",
+        "qwen/qwen3-32b",
+        "llama-3.1-8b-instant",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+    ]:
         if m and m not in preferred:
             preferred.append(m)
+
     if available:
         aset = set(available)
         selected = [m for m in preferred if m in aset]
         if selected:
-            return selected
-        strong = [m for m in available if any(x in m for x in ("gpt-oss", "llama-3.3", "llama-3.1-70b"))]
-        if strong:
-            return strong[:2]
-    return preferred[:2]
+            # Return up to 4 so we can fallback across both llama/qwen/gpt-oss
+            return selected[:4]
+    return preferred[:4]
 
 
 def clean_response(text):
@@ -605,25 +606,29 @@ def build_system_prompt():
     prompt += """
 
 ============================================================
-TOOL GUIDE (KEEP OUTPUTS SHORT & CLEAN)
+TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
 ============================================================
 
 1. web_search(query) -> live Google results.
 2. read_url(url) -> webpage text.
 3. http_fetch_json(url) -> compact structured API/RSS data.
-   For GitHub search API, always add &per_page=5 or &per_page=10.
+   For GitHub search API always add &per_page=5 or &per_page=10.
 4. run_python(code) -> exact math/data analysis.
-   - Keep code VERY SHORT (<15 lines).
+   CRITICAL RULES:
+   - Write Python in ONE SINGLE LINE separated by semicolons (;).
+   - NEVER use newlines inside code.
+   - NEVER paste raw JSON or triple quotes inside code.
    - Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io.
-   - NEVER import os, sys, subprocess, or paste raw JSON strings inside code.
-   - Always print() final result.
-5. create_artifact_file(filename, content_type, content) -> downloadable HTML/CSV/SVG/MD/JSON/TXT file and URL.
+   - Always print() the final result.
+   Example valid code:
+   `import statistics; nums=[10,20,30]; print(sum(nums), statistics.mean(nums))`
+5. create_artifact_file(filename, content_type, content) -> downloadable file + URL.
 6. send_email(...) -> stage email proposal (requires confirmation).
 
-RULES:
-- Cite sources with clickable Markdown links when available.
-- If a tool result is already compact JSON, do NOT dump raw JSON to user—summarize it nicely.
-- If a tool call fails, explain briefly and offer a simpler path instead of showing raw errors.
+TOOL-CALL JSON RULES:
+- Every tool call arguments MUST be valid JSON.
+- Keep arguments short; escape quotes properly; no unescaped newlines.
+- Call ONE tool at a time.
 """
     return prompt
 
@@ -660,14 +665,15 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
                 max_tokens=DEFAULT_MAX_TOKENS,
                 tools=TOOLS,
                 tool_choice="auto",
+                parallel_tool_calls=False,  # একবারে একটাই টুল কল
             )
             if resp and resp.choices:
                 return resp.choices[0].message, None
         except Exception as e:
             err_str = str(e)
             errors.append(f"{model_name}: {err_str[:250]}")
-            print(f"❌ Agent call error ({model_name}): {err_str[:300]}")
-    return None, "Groq agent failed: " + " | ".join(errors[-2:])
+            print(f"❌ Agent error ({model_name}): {err_str[:250]}")
+    return None, "Groq agent failed: " + " | ".join(errors[-3:])
 
 
 # ============================================================
@@ -722,7 +728,7 @@ def _append_source_footer(answer: str, sources: list, question: str = "") -> str
 
 
 # ============================================================
-# AGENT LOOP (With Safe Tool-Call Error Recovery)
+# AGENT LOOP WITH RETRY NUDGE ON TOOL JSON ERROR
 # ============================================================
 
 def _exec_tool_local(tool_name, args, fallback_executor):
@@ -744,36 +750,52 @@ def _is_tool_parse_error(err: str) -> bool:
     return (
         "failed to parse tool call" in e
         or "tool_use_failed" in e
-        or "invalid_request_error" in e and "tool" in e
+        or ("invalid_request_error" in e and "tool" in e)
     )
 
 
 def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE, user_question=""):
-    max_iterations = max(4, min(6, MAX_AGENT_ITERATIONS or 6))
+    max_iterations = max(4, min(7, (MAX_AGENT_ITERATIONS or 6) + 1))
     collected_sources = []
     read_urls_used = set()
+    retried_parse = 0
 
     for iteration in range(max_iterations):
         temp = FACTUAL_TEMPERATURE if iteration > 0 else base_temperature
         message_obj, error = _ask_groq_agent(messages, temperature=temp)
 
         if error:
-            # 🔥 Recovery for Groq tool JSON parse failure
-            if _is_tool_parse_error(error):
-                print("⚠️ Tool call JSON parse error detected. Falling back to plain answer.")
+            # ১ম বার JSON ভাঙলে সাথে সাথে নudge দিয়ে আবার চেষ্টা করবো
+            if _is_tool_parse_error(error) and retried_parse < 2:
+                retried_parse += 1
+                print(f"⚠️ Tool JSON parse error. Retry nudge #{retried_parse}")
                 messages.append({
                     "role": "system",
                     "content": (
-                        "Your previous tool call failed due to formatting. "
-                        "Do NOT paste raw JSON into run_python and keep code very short. "
-                        "Using the tool results already available above, give a clear concise answer now."
+                        "TOOL FORMAT ERROR: Your last tool call arguments were invalid JSON. "
+                        "Now retry with STRICT valid JSON. "
+                        "For run_python: write code in ONE SINGLE LINE using semicolons (;), "
+                        "no newlines, no triple quotes, no raw JSON pasted. "
+                        "Call only ONE tool at a time."
                     ),
                 })
-                fb, fb_err = _ask_groq(messages, temperature=FACTUAL_TEMPERATURE)
+                continue
+
+            if _is_tool_parse_error(error):
+                print("⚠️ Tool parse failed twice. Falling back to plain answer.")
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "Tool formatting failed repeatedly. Do NOT call tools now. "
+                        "Using the data already available above, give a short clear answer in the user's language. "
+                        "If a downloadable file is needed, explain briefly the exact data in a compact table instead."
+                    ),
+                })
+                fb, _ = _ask_groq(messages, temperature=FACTUAL_TEMPERATURE)
                 if fb:
                     return _append_source_footer(fb, collected_sources, user_question), None
                 return (
-                    "দুঃখিত, টুল কল ফরম্যাটে সাময়িক সমস্যা হয়েছে। অনুগ্রহ করে প্রশ্নটি একটু ছোট করে আবার চেষ্টা করুন।\n"
+                    "দুঃখিত, টুল কল ফরম্যাটে সমস্যা হয়েছে। অনুগ্রহ করে একটু ছোট করে আবার চেষ্টা করুন।\n"
                     "Sorry, tool formatting failed. Please try a shorter request."
                 ), None
 
@@ -819,7 +841,7 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                     "tool_call_id": tc.id,
                     "content": json.dumps({
                         "status": "error",
-                        "message": "Invalid JSON in tool arguments. Use short valid JSON.",
+                        "message": "Invalid JSON in tool arguments. Use short valid JSON on one line.",
                     }),
                 })
                 continue
@@ -890,13 +912,9 @@ def ask_ai(
 
         final_prompt = final_question
         if context_text:
-            final_prompt = (
-                f"DOCUMENT CONTEXT:\n{str(context_text)[:5000]}\n\nUser request:\n{final_question}"
-            )
+            final_prompt = f"DOCUMENT CONTEXT:\n{str(context_text)[:5000]}\n\nUser request:\n{final_question}"
         elif rag_context:
-            final_prompt = (
-                f"RETRIEVED DOCUMENT CONTEXT:\n{rag_context[:2500]}\n\nUser request:\n{final_question}"
-            )
+            final_prompt = f"RETRIEVED DOCUMENT CONTEXT:\n{rag_context[:2500]}\n\nUser request:\n{final_question}"
 
         messages.append({"role": "user", "content": final_prompt})
 
