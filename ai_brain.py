@@ -1,14 +1,18 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.7)
-# Groq + Serper Search Tool + Read URL Tool + Safe Email Agent
-# + Email Draft Temperature + Banglish Friendly
+# ZENTHOR - AI BRAIN (v7.8)
+# Global Agentic Tools:
+# web_search + read_url + http_fetch_json + run_python
+# + create_artifact_file + send_email
 # ============================================================
 
+import ast
 import html
 import ipaddress
 import json
 import re
 import socket
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,7 +57,7 @@ _available_models = None
 
 
 # ============================================================
-# AGENT TOOLS (3 Tools)
+# AGENT TOOLS (6 Tools)
 # ============================================================
 
 TOOLS = [
@@ -79,7 +83,7 @@ TOOLS = [
         "function": {
             "name": "read_url",
             "description": (
-                "Open a specific webpage URL and read its full text content."
+                "Open a webpage URL and read its main text content (HTML/plain text)."
             ),
             "parameters": {
                 "type": "object",
@@ -87,6 +91,78 @@ TOOLS = [
                     "url": {"type": "string", "description": "Full http/https URL to read"}
                 },
                 "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "http_fetch_json",
+            "description": (
+                "Fetch live machine-readable data from a public JSON API, RSS/XML feed, "
+                "or text endpoint (e.g., GitHub API, Wikipedia API, crypto/weather public APIs, news RSS). "
+                "Use this instead of read_url when you need structured/live API data."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Full http/https API URL (may include query parameters)",
+                    }
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_python",
+            "description": (
+                "Run a short, safe Python snippet for exact math, statistics, data filtering, "
+                "sorting, percentage, date math, or CSV/JSON data analysis. "
+                "Always use print(...) to output the final result. "
+                "Allowed modules: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "Short Python code that prints the result",
+                    }
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_artifact_file",
+            "description": (
+                "Create a downloadable file (HTML report, CSV table, SVG chart, Markdown, JSON, or TXT) "
+                "and return a public download URL. Use when the user asks for a report, table, chart, "
+                "export, or downloadable file."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filename": {
+                        "type": "string",
+                        "description": "Suggested filename, e.g. ai_report.html, data.csv, chart.svg",
+                    },
+                    "content_type": {
+                        "type": "string",
+                        "description": "One of: html, csv, svg, md, json, txt",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full file content",
+                    },
+                },
+                "required": ["filename", "content_type", "content"],
             },
         },
     },
@@ -113,7 +189,7 @@ TOOLS = [
 
 
 # ============================================================
-# WEB SEARCH & READ URL TOOLS
+# KEYWORDS / INTENT HELPERS
 # ============================================================
 
 CURRENT_KEYWORDS = [
@@ -131,6 +207,14 @@ EMAIL_ACTION_HINTS = [
     "send email", "send an email", "send mail",
     "ইমেইল", "মেইল", "চিঠি",
     "correo", "enviar", "رسالة", "بريد",
+]
+
+DATA_ACTION_HINTS = [
+    "calculate", "compute", "sum", "average", "mean", "percentage", "percent",
+    "statistics", "data analysis", "csv", "json", "api", "rss", "github",
+    "report", "chart", "graph", "table", "download", "export", "artifact",
+    "file", "pdf", "spreadsheet",
+    "হিসাব", "গণনা", "গড়", "শতাংশ", "রিপোর্ট", "টেবিল", "চার্ট", "ডাউনলোড",
 ]
 
 
@@ -151,11 +235,21 @@ def looks_like_email_action(question: str) -> bool:
     t = str(question).lower()
     if any(h in t for h in EMAIL_ACTION_HINTS):
         return True
-    # Formal/Bangla draft revision keywords when combined with email-like context
     if any(w in t for w in ("formal", "banglai", "bangla", "draft", "likho", "লিখো", "লেখো")):
         return True
     return False
 
+
+def looks_like_data_action(question: str) -> bool:
+    if not question:
+        return False
+    t = str(question).lower()
+    return any(h in t for h in DATA_ACTION_HINTS)
+
+
+# ============================================================
+# WEB SEARCH (SERPER)
+# ============================================================
 
 def google_search(query: str) -> Optional[dict]:
     if not SERPER_API_KEY or not query:
@@ -247,6 +341,10 @@ def run_web_search_tool(query: str) -> dict:
     }
 
 
+# ============================================================
+# SAFE URL + READ_URL + HTTP_FETCH_JSON
+# ============================================================
+
 def _is_safe_url(url: str) -> tuple[bool, str]:
     try:
         parsed = urllib.parse.urlparse(url)
@@ -290,58 +388,264 @@ def _extract_html_text(raw_html: str) -> tuple[str, str]:
     return title, text.strip()
 
 
-def run_read_url_tool(url: str) -> dict:
-    url = (url or "").strip()
-    if not url:
-        return {"status": "error", "message": "Empty URL."}
-
+def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 500_000, timeout: int = 12):
     safe, reason = _is_safe_url(url)
     if not safe:
-        return {"status": "error", "message": reason}
+        return None, None, None, reason
 
     req = urllib.request.Request(
         url,
         headers={
             "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
-            "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+            "Accept": accept,
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             content_type = (resp.headers.get("Content-Type") or "").lower()
-            raw_bytes = resp.read(500_000)
+            raw_bytes = resp.read(max_bytes)
             charset = resp.headers.get_content_charset() or "utf-8"
-        raw_text = raw_bytes.decode(charset, errors="ignore")
+        return raw_bytes, content_type, charset, ""
+    except urllib.error.HTTPError as e:
+        return None, None, None, f"HTTP {e.code} while fetching URL."
+    except Exception as e:
+        return None, None, None, f"Failed to fetch URL: {e}"
 
-        if "text/plain" in content_type:
-            title = url
-            text = raw_text[:4000]
-        elif (
-            "html" in content_type
-            or raw_text.lstrip().lower().startswith("<!doctype html")
-            or "<html" in raw_text[:500].lower()
-        ):
-            title, text = _extract_html_text(raw_text)
-            text = text[:4000]
-        else:
-            return {
-                "status": "error",
-                "message": f"Unsupported content type: {content_type or 'unknown'}",
-            }
 
-        if not text:
-            return {"status": "error", "message": "No readable text found on this page."}
+def run_read_url_tool(url: str) -> dict:
+    url = (url or "").strip()
+    if not url:
+        return {"status": "error", "message": "Empty URL."}
 
+    raw_bytes, content_type, charset, err = _fetch_url_bytes(
+        url,
+        accept="text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+    )
+    if err:
+        return {"status": "error", "message": err}
+
+    raw_text = raw_bytes.decode(charset, errors="ignore")
+
+    if "text/plain" in (content_type or ""):
+        title = url
+        text = raw_text[:4000]
+    elif (
+        "html" in (content_type or "")
+        or raw_text.lstrip().lower().startswith("<!doctype html")
+        or "<html" in raw_text[:500].lower()
+    ):
+        title, text = _extract_html_text(raw_text)
+        text = text[:4000]
+    else:
+        return {
+            "status": "error",
+            "message": f"Unsupported content type: {content_type or 'unknown'}",
+        }
+
+    if not text:
+        return {"status": "error", "message": "No readable text found on this page."}
+
+    return {
+        "status": "success",
+        "url": url,
+        "title": title[:200],
+        "content": text,
+    }
+
+
+def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 30, max_str: int = 1500):
+    if depth > 6:
+        return "..."
+    if isinstance(obj, dict):
+        trimmed = {}
+        for idx, (k, v) in enumerate(obj.items()):
+            if idx >= 60:
+                trimmed["..."] = "truncated"
+                break
+            trimmed[str(k)[:80]] = _trim_json_for_llm(v, depth + 1, max_items, max_str)
+        return trimmed
+    if isinstance(obj, list):
+        items = [_trim_json_for_llm(v, depth + 1, max_items, max_str) for v in obj[:max_items]]
+        if len(obj) > max_items:
+            items.append(f"... ({len(obj) - max_items} more items)")
+        return items
+    if isinstance(obj, str):
+        if len(obj) > max_str:
+            return obj[:max_str] + "..."
+        return obj
+    return obj
+
+
+def _extract_rss_xml(raw_text: str) -> str:
+    items = re.findall(r"<(item|entry)[^>]*>(.*?)</\1>", raw_text, flags=re.I | re.S)
+    lines = []
+    for _, body in items[:20]:
+        t = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.I | re.S)
+        l = re.search(r"<link[^>]*>(.*?)</link>", body, flags=re.I | re.S)
+        d = re.search(r"<(pubDate|updated|published)[^>]*>(.*?)</\1>", body, flags=re.I | re.S)
+        title = html.unescape(re.sub(r"<[^>]+>", "", t.group(1))).strip() if t else ""
+        link = html.unescape(re.sub(r"<[^>]+>", "", l.group(1))).strip() if l else ""
+        date = html.unescape(re.sub(r"<[^>]+>", "", d.group(2))).strip() if d else ""
+        line = f"- {title}"
+        if date:
+            line += f" ({date})"
+        if link:
+            line += f"\n  URL: {link}"
+        lines.append(line)
+    return "\n".join(lines) if lines else raw_text[:3000]
+
+
+def run_http_fetch_json_tool(url: str) -> dict:
+    url = (url or "").strip()
+    if not url:
+        return {"status": "error", "message": "Empty URL."}
+
+    raw_bytes, content_type, charset, err = _fetch_url_bytes(
+        url,
+        accept="application/json, application/rss+xml, application/xml, text/xml, text/plain, */*",
+    )
+    if err:
+        return {"status": "error", "message": err}
+
+    raw_text = raw_bytes.decode(charset, errors="ignore").strip()
+    if not raw_text:
+        return {"status": "error", "message": "Empty response from URL."}
+
+    # Try JSON first
+    try:
+        parsed = json.loads(raw_text)
+        trimmed = _trim_json_for_llm(parsed)
+        pretty = json.dumps(trimmed, ensure_ascii=False, indent=2)
+        if len(pretty) > 14000:
+            pretty = pretty[:14000] + "\n... [truncated]"
         return {
             "status": "success",
             "url": url,
-            "title": title[:200],
-            "content": text,
+            "content_type": "json",
+            "data": pretty,
         }
-    except urllib.error.HTTPError as e:
-        return {"status": "error", "message": f"HTTP {e.code} while reading URL."}
+    except Exception:
+        pass
+
+    # Try RSS/XML
+    if "<rss" in raw_text.lower() or "<feed" in raw_text.lower() or "<rdf" in raw_text.lower():
+        extracted = _extract_rss_xml(raw_text)
+        return {
+            "status": "success",
+            "url": url,
+            "content_type": "rss/xml",
+            "data": extracted[:8000],
+        }
+
+    # Fallback plain text / HTML text
+    if "<html" in raw_text[:500].lower():
+        title, text = _extract_html_text(raw_text)
+        return {
+            "status": "success",
+            "url": url,
+            "content_type": "html",
+            "title": title[:200],
+            "data": text[:6000],
+        }
+
+    return {
+        "status": "success",
+        "url": url,
+        "content_type": content_type or "text",
+        "data": raw_text[:6000],
+    }
+
+
+# ============================================================
+# SAFE RUN_PYTHON TOOL
+# ============================================================
+
+ALLOWED_PY_IMPORTS = {
+    "math", "statistics", "json", "re", "datetime",
+    "collections", "itertools", "fractions", "decimal", "csv", "io",
+}
+
+BANNED_PY_NAMES = {
+    "open", "__import__", "eval", "exec", "compile", "input",
+    "globals", "locals", "vars", "dir", "getattr", "setattr", "delattr",
+    "breakpoint", "exit", "quit",
+    "os", "sys", "subprocess", "socket", "shutil", "pathlib",
+    "urllib", "requests", "http", "ctypes", "pickle", "marshal",
+    "importlib", "builtins",
+}
+
+
+def _validate_python_code(code: str) -> tuple[bool, str]:
+    if not code or len(code) > 5000:
+        return False, "Code is empty or too long (max 5000 chars)."
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return False, f"Syntax error in Python code: {e}"
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root not in ALLOWED_PY_IMPORTS:
+                    return False, f"Import not allowed: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root not in ALLOWED_PY_IMPORTS:
+                return False, f"Import not allowed: {node.module}"
+        elif isinstance(node, ast.Name):
+            if node.id in BANNED_PY_NAMES:
+                return False, f"Banned name used: {node.id}"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                return False, "Dunder attribute access is not allowed."
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in BANNED_PY_NAMES:
+                return False, f"Banned function call: {node.func.id}"
+
+    return True, ""
+
+
+def run_python_tool(code: str) -> dict:
+    code = str(code or "").strip()
+    ok, reason = _validate_python_code(code)
+    if not ok:
+        return {"status": "error", "message": reason}
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"},
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "message": "Python code timed out after 6 seconds."}
     except Exception as e:
-        return {"status": "error", "message": f"Failed to read URL: {e}"}
+        return {"status": "error", "message": f"Failed to run Python: {e}"}
+
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+
+    if proc.returncode != 0 and not stdout:
+        return {
+            "status": "error",
+            "message": f"Python error: {stderr[:1500] or 'unknown error'}",
+        }
+
+    if not stdout and not stderr:
+        return {
+            "status": "error",
+            "message": "Code ran successfully but printed nothing. Use print(...) to output the result.",
+        }
+
+    return {
+        "status": "success",
+        "stdout": stdout[:4000],
+        "stderr": stderr[:1000] if stderr else "",
+    }
 
 
 # ============================================================
@@ -392,31 +696,39 @@ def build_system_prompt():
     prompt += """
 
 ============================================================
-TOOL USAGE GUIDE (IMPORTANT)
+TOOL USAGE GUIDE (GLOBAL AGENTIC WORKFLOWS)
 ============================================================
 
 You have these tools:
 1. web_search(query) - search Google for live/current information.
-2. read_url(url) - read the full text of a webpage.
-3. send_email(...) - stage an email for user approval (does NOT send directly).
+2. read_url(url) - read main text of a webpage (HTML/plain text).
+3. http_fetch_json(url) - fetch live structured API/RSS/JSON data.
+4. run_python(code) - execute short safe Python code for exact math/data analysis.
+5. create_artifact_file(filename, content_type, content) - create downloadable HTML/CSV/SVG/MD/JSON/TXT file and return a public URL.
+6. send_email(to_email, subject, body) - stage an email proposal (requires user confirmation).
 
-When the user asks about current news, prices, rankings, weather, recent releases,
-or anything time-sensitive/uncertain:
-1) Call web_search first.
-2) Pick the most relevant URL(s) and call read_url to read them.
-3) Then answer clearly.
-4) Never claim you browsed the web directly.
+WHEN TO USE WHICH TOOL:
+- Current news/prices/rankings -> web_search then read_url on best links.
+- Structured/live data (GitHub API, Wikipedia API, crypto/weather APIs, news RSS) -> http_fetch_json.
+- Exact math, percentages, averages, sorting/filtering, JSON/CSV analysis -> run_python (ALWAYS print() the result).
+- Reports, tables, charts, downloads -> create_artifact_file (HTML/CSV/SVG/MD/JSON/TXT) and share the returned URL.
+- Emails -> send_email (only after drafting and safety checks; NEVER sends immediately).
+
+MULTI-STEP AGENT EXAMPLES:
+1) "Fetch top AI agent repos on GitHub and create a downloadable CSV report"
+   -> http_fetch_json -> run_python -> create_artifact_file -> return link.
+2) "Search latest AI news, compute count of today's stories, and draft an email to my co-founder with a summary"
+   -> web_search -> read_url -> run_python (if needed) -> send_email (staged draft).
 
 ============================================================
 SOURCE CITATION RULE (STRICT)
 ============================================================
 
-When you use web_search or read_url results:
-1. ALWAYS include the source name AND a clickable Markdown link in your answer.
-2. Do NOT write only "[1]" or "[2]" without a Markdown URL link.
-3. If you read a URL with read_url, cite its page title and URL using Markdown link.
-4. Never invent a URL or source. Only cite URLs that actually appeared in tool results.
-5. Always write the source label in the SAME language as the user's question.
+When you use web_search / read_url / http_fetch_json:
+1. ALWAYS include the source name AND a clickable Markdown link when available.
+2. Do NOT write only "[1]" without a URL.
+3. Never invent a URL or source. Only cite URLs that actually appeared in tool results.
+4. Write source labels in the SAME language as the user's question.
 """
     return prompt
 
@@ -547,6 +859,10 @@ def _exec_tool_local(tool_name, args, fallback_executor):
         return run_web_search_tool(args.get("query", ""))
     if tool_name == "read_url":
         return run_read_url_tool(args.get("url", ""))
+    if tool_name == "http_fetch_json":
+        return run_http_fetch_json_tool(args.get("url", ""))
+    if tool_name == "run_python":
+        return run_python_tool(args.get("code", ""))
     if fallback_executor is not None:
         return fallback_executor(tool_name, args)
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
@@ -668,13 +984,10 @@ def ask_ai(
             except Exception as e:
                 print(f"RAG ERROR: {e}")
 
-        # Dynamic temperature:
-        # - Email drafting/revising -> natural 0.32 (fixes robotic Banglish translation)
-        # - RAG/context/web search -> factual 0.12
-        # - Normal chat -> 0.4
+        # Dynamic temperature
         if looks_like_email_action(final_question):
             base_temperature = EMAIL_DRAFT_TEMPERATURE
-        elif rag_context or context_text or needs_web_search(final_question):
+        elif rag_context or context_text or needs_web_search(final_question) or looks_like_data_action(final_question):
             base_temperature = FACTUAL_TEMPERATURE
         else:
             base_temperature = DEFAULT_TEMPERATURE
