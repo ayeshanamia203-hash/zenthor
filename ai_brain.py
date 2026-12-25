@@ -1,6 +1,8 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.11)
-# Reliable Tool Calling + Auto Retry on JSON Failure
+# ZENTHOR - AI BRAIN (v7.12)
+# Auto GitHub Safe + Duplicate Tool Guard + 429 Fallback
+# Tools: web_search, read_url, http_fetch_json,
+#        run_python, create_artifact_file, send_email
 # ============================================================
 
 import ast
@@ -11,6 +13,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +38,10 @@ from config import (
     MAX_HISTORY_MESSAGES,
     MAX_AGENT_ITERATIONS,
 )
+
+# ============================================================
+# RAG ENGINE
+# ============================================================
 
 rag = None
 RAG_AVAILABLE = False
@@ -83,7 +90,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "http_fetch_json",
-            "description": "Fetch live structured data from a public JSON API or RSS feed. Returns compact summarized JSON.",
+            "description": (
+                "Fetch live structured data from a public JSON API or RSS feed. "
+                "For GitHub repository search, per_page is automatically capped to 5."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {"url": {"type": "string"}},
@@ -99,7 +109,8 @@ TOOLS = [
                 "Run short safe Python for exact math/data analysis. "
                 "Write code in ONE SINGLE LINE using semicolons (;). "
                 "NO newlines, NO triple quotes, NO raw JSON pasted inside. "
-                "Always print() final result."
+                "Always print() final result. "
+                "Allowed imports: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io."
             ),
             "parameters": {
                 "type": "object",
@@ -194,6 +205,36 @@ def looks_like_data_action(question: str) -> bool:
     return any(h in t for h in DATA_ACTION_HINTS)
 
 
+def is_bangla_like(text: str) -> bool:
+    return bool(re.search(r"[\u0980-\u09FF]", text or "")) or bool(
+        re.search(r"\b(koro|pathao|likho|chai|daw|bolo|kemne|keno|hoyeche|koro|amar)\b", (text or "").lower())
+    )
+
+
+def friendly_busy_message(user_question: str) -> str:
+    if is_bangla_like(user_question):
+        return (
+            "একটু বেশি রিকোয়েস্ট হয়ে গেছে, তাই সার্ভার সাময়িকভাবে ব্যস্ত। "
+            "অনুগ্রহ করে ৩০–৬০ সেকেন্ড পর আবার একই প্রশ্ন করুন। 🙏"
+        )
+    return (
+        "Too many requests right now, so the AI service is temporarily busy. "
+        "Please try again in 30–60 seconds. 🙏"
+    )
+
+
+def friendly_tool_fail_message(user_question: str) -> str:
+    if is_bangla_like(user_question):
+        return (
+            "দুঃখিত, বাইরের ডেটা সার্ভিস (যেমন GitHub API) এই মুহূর্তে রেট-লিমিটে আটকে গেছে। "
+            "অনুগ্রহ করে ১ মিনিট পর আবার চেষ্টা করুন, অথবা একটু ছোট করে জিজ্ঞেস করুন।"
+        )
+    return (
+        "Sorry, the external data service (e.g., GitHub API) is rate-limited right now. "
+        "Please try again in about a minute, or ask a slightly simpler question."
+    )
+
+
 # ============================================================
 # WEB SEARCH
 # ============================================================
@@ -273,7 +314,7 @@ def run_web_search_tool(query: str) -> dict:
 
 
 # ============================================================
-# SAFE URL & FETCH
+# SAFE URL & FETCH (with Auto GitHub per_page=5)
 # ============================================================
 
 def _is_safe_url(url: str) -> tuple[bool, str]:
@@ -314,13 +355,38 @@ def _extract_html_text(raw_html: str) -> tuple[str, str]:
     return title, text.strip()
 
 
+def _auto_fix_url_for_tokens(url: str) -> str:
+    """
+    Users won't write per_page=5; auto-cap GitHub search results for free tier.
+    """
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host == "api.github.com" and "/search/" in parsed.path:
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                per_page = int((qs.get("per_page") or ["0"])[0])
+            except Exception:
+                per_page = 0
+            if per_page <= 0 or per_page > 5:
+                qs["per_page"] = ["5"]
+                new_query = urllib.parse.urlencode(qs, doseq=True)
+                return urllib.parse.urlunparse(parsed._replace(query=new_query))
+    except Exception:
+        pass
+    return url
+
+
 def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: int = 12):
     safe, reason = _is_safe_url(url)
     if not safe:
         return None, None, None, reason
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)", "Accept": accept},
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
+            "Accept": accept,
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -329,7 +395,16 @@ def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: i
             charset = resp.headers.get_content_charset() or "utf-8"
         return raw, ct, charset, ""
     except urllib.error.HTTPError as e:
-        return None, None, None, f"HTTP {e.code}"
+        extra = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:200]
+            if body:
+                extra = f" | {body}"
+        except Exception:
+            pass
+        if e.code == 403 and "api.github.com" in (url or "").lower():
+            return None, None, None, "HTTP 403 (GitHub API rate limit). Do NOT retry this URL."
+        return None, None, None, f"HTTP {e.code}{extra}"
     except Exception as e:
         return None, None, None, f"Fetch failed: {e}"
 
@@ -338,6 +413,7 @@ def run_read_url_tool(url: str) -> dict:
     url = (url or "").strip()
     if not url:
         return {"status": "error", "message": "Empty URL."}
+    url = _auto_fix_url_for_tokens(url)
     raw_bytes, content_type, charset, err = _fetch_url_bytes(url, "text/html,text/plain;q=0.9,*/*;q=0.5")
     if err:
         return {"status": "error", "message": err}
@@ -376,7 +452,7 @@ NOISE_KEYS = {
 }
 
 
-def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 10, max_keys: int = 10, max_str: int = 150):
+def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 8, max_str: int = 120):
     if depth > 4:
         return "..."
     if isinstance(obj, dict):
@@ -411,13 +487,13 @@ def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 10, max_keys: int =
 def _extract_rss_xml(raw_text: str) -> str:
     items = re.findall(r"<(item|entry)[^>]*>(.*?)</\1>", raw_text, flags=re.I | re.S)
     lines = []
-    for _, body in items[:10]:
+    for _, body in items[:6]:
         t = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.I | re.S)
         l = re.search(r"<link[^>]*>(.*?)</link>", body, flags=re.I | re.S)
         title = html.unescape(re.sub(r"<[^>]+>", "", t.group(1))).strip() if t else ""
         link = html.unescape(re.sub(r"<[^>]+>", "", l.group(1))).strip() if l else ""
         lines.append(f"- {title}" + (f"\n  URL: {link}" if link else ""))
-    return "\n".join(lines)[:2500] if lines else raw_text[:2000]
+    return "\n".join(lines)[:2000] if lines else raw_text[:1800]
 
 
 def run_http_fetch_json_tool(url: str) -> dict:
@@ -425,11 +501,14 @@ def run_http_fetch_json_tool(url: str) -> dict:
     if not url:
         return {"status": "error", "message": "Empty URL."}
 
+    # ইউজার ছোট প্রম্পট দিলেও অটো per_page=5
+    url = _auto_fix_url_for_tokens(url)
+
     raw_bytes, content_type, charset, err = _fetch_url_bytes(
         url, "application/json, application/rss+xml, application/xml, text/plain, */*"
     )
     if err:
-        return {"status": "error", "message": err}
+        return {"status": "error", "message": err, "hint": "Do NOT retry the same URL if HTTP 403/404."}
 
     raw_text = raw_bytes.decode(charset, errors="ignore").strip()
     if not raw_text:
@@ -439,8 +518,8 @@ def run_http_fetch_json_tool(url: str) -> dict:
         parsed = json.loads(raw_text)
         trimmed = _trim_json_for_llm(parsed)
         pretty = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-        if len(pretty) > 2500:
-            pretty = pretty[:2500] + "...[truncated]"
+        if len(pretty) > 2200:
+            pretty = pretty[:2200] + "...[truncated]"
         return {
             "status": "success",
             "url": url,
@@ -448,7 +527,7 @@ def run_http_fetch_json_tool(url: str) -> dict:
             "data": pretty,
             "hint": (
                 "Compact trimmed JSON. Do NOT paste raw JSON into run_python. "
-                "Extract short values and write Python in ONE single line with semicolons."
+                "Use only a few numbers/names and write Python in ONE single line."
             ),
         }
     except Exception:
@@ -469,14 +548,14 @@ def run_http_fetch_json_tool(url: str) -> dict:
             "url": url,
             "content_type": "html",
             "title": title[:150],
-            "data": text[:2000],
+            "data": text[:1800],
         }
 
     return {
         "status": "success",
         "url": url,
         "content_type": content_type or "text",
-        "data": raw_text[:2000],
+        "data": raw_text[:1800],
     }
 
 
@@ -500,7 +579,7 @@ BANNED_PY_NAMES = {
 
 def _validate_python_code(code: str) -> tuple[bool, str]:
     if not code or len(code) > 3000:
-        return False, "Code empty or too long. Keep it under 12 lines / 3000 chars."
+        return False, "Code empty or too long. Keep it short (one line)."
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
@@ -552,7 +631,7 @@ def run_python_tool(code: str) -> dict:
 
 
 # ============================================================
-# MODEL SELECTION & GROQ
+# MODEL SELECTION & GROQ (with 429 fallback)
 # ============================================================
 
 def get_available_models():
@@ -587,7 +666,6 @@ def choose_models():
         aset = set(available)
         selected = [m for m in preferred if m in aset]
         if selected:
-            # Return up to 4 so we can fallback across both llama/qwen/gpt-oss
             return selected[:4]
     return preferred[:4]
 
@@ -612,32 +690,37 @@ TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
 1. web_search(query) -> live Google results.
 2. read_url(url) -> webpage text.
 3. http_fetch_json(url) -> compact structured API/RSS data.
-   For GitHub search API always add &per_page=5 or &per_page=10.
+   GitHub per_page is auto-capped to 5—do NOT request more.
 4. run_python(code) -> exact math/data analysis.
    CRITICAL RULES:
-   - Write Python in ONE SINGLE LINE separated by semicolons (;).
-   - NEVER use newlines inside code.
-   - NEVER paste raw JSON or triple quotes inside code.
+   - Write Python in ONE SINGLE LINE using semicolons (;).
+   - NEVER use newlines inside code or paste raw JSON/triple quotes.
    - Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io.
    - Always print() the final result.
-   Example valid code:
-   `import statistics; nums=[10,20,30]; print(sum(nums), statistics.mean(nums))`
+   Example: `import statistics; nums=[10,20,30]; print(sum(nums), statistics.mean(nums))`
 5. create_artifact_file(filename, content_type, content) -> downloadable file + URL.
 6. send_email(...) -> stage email proposal (requires confirmation).
 
 TOOL-CALL JSON RULES:
 - Every tool call arguments MUST be valid JSON.
-- Keep arguments short; escape quotes properly; no unescaped newlines.
 - Call ONE tool at a time.
+- If a tool returns HTTP 403 / rate limit / error, DO NOT call the same tool+URL again.
+  Instead, politely tell the user in their language what happened and suggest trying again in a minute.
 """
     return prompt
+
+
+def _is_rate_limit_error(err: str) -> bool:
+    e = (err or "").lower()
+    return "429" in e or "rate_limit_exceeded" in e or "rate limit reached" in e
 
 
 def _ask_groq(messages, temperature=DEFAULT_TEMPERATURE):
     if not client:
         return None, "GROQ_API_KEY not set."
     errors = []
-    for model_name in choose_models():
+    models = choose_models()
+    for idx, model_name in enumerate(models):
         try:
             resp = client.chat.completions.create(
                 model=model_name,
@@ -648,7 +731,12 @@ def _ask_groq(messages, temperature=DEFAULT_TEMPERATURE):
             if resp and resp.choices and resp.choices[0].message.content:
                 return resp.choices[0].message.content, None
         except Exception as e:
-            errors.append(f"{model_name}: {str(e)[:200]}")
+            err_str = str(e)
+            errors.append(f"{model_name}: {err_str[:200]}")
+            # 429 হলে পরের মডেলে দ্রুত সুইচ
+            if _is_rate_limit_error(err_str) and idx < len(models) - 1:
+                time.sleep(0.5)
+                continue
     return None, "Groq failed: " + " | ".join(errors[-2:])
 
 
@@ -656,7 +744,8 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
     if not client:
         return None, "GROQ_API_KEY not set."
     errors = []
-    for model_name in choose_models():
+    models = choose_models()
+    for idx, model_name in enumerate(models):
         try:
             resp = client.chat.completions.create(
                 model=model_name,
@@ -665,14 +754,17 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
                 max_tokens=DEFAULT_MAX_TOKENS,
                 tools=TOOLS,
                 tool_choice="auto",
-                parallel_tool_calls=False,  # একবারে একটাই টুল কল
+                parallel_tool_calls=False,
             )
             if resp and resp.choices:
                 return resp.choices[0].message, None
         except Exception as e:
             err_str = str(e)
             errors.append(f"{model_name}: {err_str[:250]}")
-            print(f"❌ Agent error ({model_name}): {err_str[:250]}")
+            print(f"❌ Agent error ({model_name}): {err_str[:220]}")
+            if _is_rate_limit_error(err_str) and idx < len(models) - 1:
+                time.sleep(0.5)
+                continue
     return None, "Groq agent failed: " + " | ".join(errors[-3:])
 
 
@@ -728,7 +820,7 @@ def _append_source_footer(answer: str, sources: list, question: str = "") -> str
 
 
 # ============================================================
-# AGENT LOOP WITH RETRY NUDGE ON TOOL JSON ERROR
+# AGENT LOOP (Duplicate Guard + 429 Fallback + Friendly Max-Iter)
 # ============================================================
 
 def _exec_tool_local(tool_name, args, fallback_executor):
@@ -754,18 +846,35 @@ def _is_tool_parse_error(err: str) -> bool:
     )
 
 
+def _tool_signature(tool_name: str, args: dict) -> str:
+    try:
+        norm = json.dumps(args or {}, sort_keys=True, ensure_ascii=False)[:400]
+    except Exception:
+        norm = str(args)[:400]
+    return f"{tool_name}:{norm}"
+
+
 def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE, user_question=""):
     max_iterations = max(4, min(7, (MAX_AGENT_ITERATIONS or 6) + 1))
     collected_sources = []
     read_urls_used = set()
+    seen_tool_calls = set()
     retried_parse = 0
+    rate_limited_once = False
 
     for iteration in range(max_iterations):
         temp = FACTUAL_TEMPERATURE if iteration > 0 else base_temperature
         message_obj, error = _ask_groq_agent(messages, temperature=temp)
 
         if error:
-            # ১ম বার JSON ভাঙলে সাথে সাথে নudge দিয়ে আবার চেষ্টা করবো
+            # Rate limit (429) হলে একবার ছোট বিরতি দিয়ে রিট্রাই, না হলে সুন্দর বার্তা
+            if _is_rate_limit_error(error):
+                if not rate_limited_once:
+                    rate_limited_once = True
+                    time.sleep(3)
+                    continue
+                return friendly_busy_message(user_question), None
+
             if _is_tool_parse_error(error) and retried_parse < 2:
                 retried_parse += 1
                 print(f"⚠️ Tool JSON parse error. Retry nudge #{retried_parse}")
@@ -773,36 +882,30 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                     "role": "system",
                     "content": (
                         "TOOL FORMAT ERROR: Your last tool call arguments were invalid JSON. "
-                        "Now retry with STRICT valid JSON. "
-                        "For run_python: write code in ONE SINGLE LINE using semicolons (;), "
-                        "no newlines, no triple quotes, no raw JSON pasted. "
+                        "Retry with STRICT valid JSON. "
+                        "For run_python: ONE SINGLE LINE with semicolons (;), no newlines, no raw JSON. "
                         "Call only ONE tool at a time."
                     ),
                 })
                 continue
 
             if _is_tool_parse_error(error):
-                print("⚠️ Tool parse failed twice. Falling back to plain answer.")
                 messages.append({
                     "role": "system",
                     "content": (
-                        "Tool formatting failed repeatedly. Do NOT call tools now. "
-                        "Using the data already available above, give a short clear answer in the user's language. "
-                        "If a downloadable file is needed, explain briefly the exact data in a compact table instead."
+                        "Tool formatting failed. Do NOT call tools. "
+                        "Give a short clear answer in user's language using already available data."
                     ),
                 })
                 fb, _ = _ask_groq(messages, temperature=FACTUAL_TEMPERATURE)
                 if fb:
                     return _append_source_footer(fb, collected_sources, user_question), None
-                return (
-                    "দুঃখিত, টুল কল ফরম্যাটে সমস্যা হয়েছে। অনুগ্রহ করে একটু ছোট করে আবার চেষ্টা করুন।\n"
-                    "Sorry, tool formatting failed. Please try a shorter request."
-                ), None
+                return friendly_tool_fail_message(user_question), None
 
             if iteration == 0:
                 fb, fb_err = _ask_groq(messages, temperature=temp)
-                return (fb, None) if fb else (None, fb_err)
-            return None, error[:400]
+                return (fb, None) if fb else (friendly_busy_message(user_question), None)
+            return friendly_tool_fail_message(user_question), None
 
         tool_calls = getattr(message_obj, "tool_calls", None)
         if not tool_calls:
@@ -846,6 +949,23 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 })
                 continue
 
+            sig = _tool_signature(tool_name, args)
+            if sig in seen_tool_calls:
+                print(f"⛔ Duplicate tool call blocked: {tool_name}")
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps({
+                        "status": "error",
+                        "message": (
+                            "Duplicate call blocked. You already tried this exact tool+args and it failed. "
+                            "Do NOT retry it. Summarize what you know or tell the user politely to try later."
+                        ),
+                    }),
+                })
+                continue
+            seen_tool_calls.add(sig)
+
             print(f"🔧 Tool: {tool_name} | args: {str(args)[:160]}")
             try:
                 result = _exec_tool_local(tool_name, args, tool_executor)
@@ -867,7 +987,20 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 "content": json.dumps(result, ensure_ascii=False),
             })
 
-    return None, "Agent exceeded max iterations."
+    # Max iterations শেষ হলে সরাসরি কাঁচা এরর না দিয়ে উপলব্ধ ডেটা দিয়ে সংক্ষিপ্ত উত্তর বানানো
+    print("⚠️ Max iterations reached. Asking model to summarize available data.")
+    messages.append({
+        "role": "system",
+        "content": (
+            "Max tool steps reached. Do NOT call any more tools. "
+            "Give a concise, helpful answer in the user's language using the data already collected. "
+            "If data was rate-limited, politely ask user to try again in a minute."
+        ),
+    })
+    fb, _ = _ask_groq(messages, temperature=FACTUAL_TEMPERATURE)
+    if fb:
+        return _append_source_footer(fb, collected_sources, user_question), None
+    return friendly_tool_fail_message(user_question), None
 
 
 # ============================================================
@@ -929,7 +1062,7 @@ def ask_ai(
             answer, error = _ask_groq(messages, temperature=base_temperature)
 
         if error:
-            return f"Zenthor could not respond. Error: {str(error)[:300]}"
+            return str(error)[:300]
         return clean_response(answer)
     except Exception as e:
         return f"An error occurred in Zenthor: {str(e)[:300]}"
