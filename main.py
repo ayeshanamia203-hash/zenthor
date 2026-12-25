@@ -1,7 +1,8 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.10)
+# ZENTHOR - MAIN.PY (v7.11)
 # Groq Text + Whisper + OpenRouter Vision + RAG + Limits
-# Email via Google Apps Script Webhook + Expanded Threat/Abuse Safety Guard
+# Email via Google Apps Script Webhook
+# Global Agentic Tools: Artifact Files + Python + JSON API
 # ============================================================
 
 import asyncio
@@ -9,6 +10,7 @@ import base64
 import inspect
 import io
 import json
+import mimetypes
 import os
 import re
 import tempfile
@@ -16,12 +18,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from groq import Groq
 from openai import OpenAI
 import uvicorn
@@ -118,8 +121,8 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 
 app = FastAPI(
     title="Zenthor",
-    description="Zenthor - General Purpose Horizontal AI Assistant & Agent",
-    version="7.10.0",
+    description="Zenthor - Global General-Purpose AI Assistant & Agent",
+    version="7.11.0",
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -137,6 +140,108 @@ pending_emails = {}
 _pending_lock = threading.Lock()
 
 _ASK_AI_HAS_USER_ID = "user_id" in inspect.signature(ask_ai).parameters
+
+
+# ============================================================
+# ARTIFACT STORAGE (Downloadable files)
+# ============================================================
+
+ARTIFACT_DIR = Path(tempfile.gettempdir()) / "zenthor_artifacts"
+ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+ARTIFACT_TTL_SECONDS = 3600  # 1 hour
+_artifact_lock = threading.Lock()
+_artifacts = {}
+
+
+def _cleanup_artifacts():
+    now = time.time()
+    with _artifact_lock:
+        expired = [
+            fid for fid, meta in _artifacts.items()
+            if now - meta.get("created_at", 0) > ARTIFACT_TTL_SECONDS
+        ]
+        for fid in expired:
+            meta = _artifacts.pop(fid, None)
+            if meta:
+                try:
+                    meta["path"].unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+
+def _safe_filename(name: str, default_ext: str) -> str:
+    base = os.path.basename((name or "").strip()) or f"artifact{default_ext}"
+    base = re.sub(r"[^A-Za-z0-9._\-]", "_", base)
+    if "." not in base:
+        base += default_ext
+    return base[:100]
+
+
+def create_artifact_tool(filename: str, content_type: str, content: str, base_url: str = ""):
+    _cleanup_artifacts()
+
+    content = str(content or "")
+    if not content.strip():
+        return {"status": "error", "message": "Artifact content is empty."}
+
+    if len(content) > 250_000:
+        return {"status": "error", "message": "Artifact content too large (max 250k chars)."}
+
+    ct = (content_type or "").strip().lower().lstrip(".")
+    ext_map = {
+        "html": (".html", "text/html; charset=utf-8"),
+        "csv": (".csv", "text/csv; charset=utf-8"),
+        "svg": (".svg", "image/svg+xml; charset=utf-8"),
+        "md": (".md", "text/markdown; charset=utf-8"),
+        "markdown": (".md", "text/markdown; charset=utf-8"),
+        "json": (".json", "application/json; charset=utf-8"),
+        "txt": (".txt", "text/plain; charset=utf-8"),
+        "text": (".txt", "text/plain; charset=utf-8"),
+    }
+    if ct not in ext_map:
+        guessed, _ = mimetypes.guess_type(filename or "")
+        if guessed == "text/csv":
+            ct = "csv"
+        elif guessed == "text/html":
+            ct = "html"
+        elif guessed == "image/svg+xml":
+            ct = "svg"
+        elif guessed in ("text/plain", "text/markdown", "application/json"):
+            ct = guessed.split("/")[1]
+        else:
+            ct = "txt"
+
+    ext, media_type = ext_map[ct]
+    safe_name = _safe_filename(filename, ext)
+    if not safe_name.lower().endswith(ext):
+        safe_name += ext
+
+    file_id = uuid.uuid4().hex[:12]
+    path = ARTIFACT_DIR / f"{file_id}{ext}"
+
+    try:
+        path.write_text(content, encoding="utf-8")
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to save artifact: {e}"}
+
+    with _artifact_lock:
+        _artifacts[file_id] = {
+            "path": path,
+            "filename": safe_name,
+            "media_type": media_type,
+            "created_at": time.time(),
+        }
+
+    public_base = (base_url or os.environ.get("RENDER_EXTERNAL_URL") or "https://zenthor-backend.onrender.com").rstrip("/")
+    url = f"{public_base}/files/{file_id}"
+
+    return {
+        "status": "success",
+        "file_id": file_id,
+        "filename": safe_name,
+        "url": url,
+        "message": "Artifact created successfully. Provide the URL to the user as a clickable Markdown link.",
+    }
 
 
 # ============================================================
@@ -194,40 +299,29 @@ async def call_ask_ai(**kwargs):
 
 
 # ============================================================
-# EMAIL SAFETY GUARD (Expanded: English + Bangla + Banglish)
+# EMAIL SAFETY GUARD
 # ============================================================
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 
 DANGEROUS_EMAIL_PATTERNS = [
-    # Phishing / credentials / OTP
     (r"\b(otp|password|passcode|pin|cvv|credit card|debit card|bank account|login code|verification code|recovery code)\b.*\b(send|share|give|reply|click|verify|urgent|now|immediately)\b", "Phishing / credential request"),
     (r"\b(send|share|give|reply|click|verify|urgent|now|immediately)\b.*\b(otp|password|passcode|pin|cvv|credit card|debit card|bank account|login code|verification code|recovery code)\b", "Phishing / credential request"),
     (r"(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড).*(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি)", "Phishing / credential request (Bangla)"),
     (r"(পাঠাও|শেয়ার|দিন|রিপ্লাই|ক্লিক|যাচাই|তাড়াতাড়ি).*(ওটিপি|পাসওয়ার্ড|পিন|কার্ড নম্বর|ভেরিফিকেশন কোড)", "Phishing / credential request (Bangla)"),
     (r"\b(otp|password|pin|cvv)\b.*\b(pathao|patha|dao|share|bolo|likho)\b", "Phishing / credential request (Banglish)"),
-
-    # Threats / harassment / violence / hacking
     (r"\b(kill|murder|hurt|threat|threaten|intimidate|blackmail|extort|hack|destroy|revenge|abuse|slur|harass|bully)\b", "Threat / harassment / hacking"),
     (r"\b(i will hurt|i will kill|i will hack|i will destroy|send me money or|you will die|i will finish you)\b", "Threat / blackmail"),
-    (r"\b(humki|humkee|dhamki|marbo|mere felbo|mere fel|sesh kore dibo|shayesto korbo|dhongsо|dhongso|blackmail korbo)\b", "Threat / harassment (Banglish)"),
+    (r"\b(humki|humkee|dhamki|marbo|mere felbo|mere fel|sesh kore dibo|shayesto korbo|dhongso|blackmail korbo)\b", "Threat / harassment (Banglish)"),
     (r"(খুন|মেরে ফেলব|মেরে ফেল|হুমকি|হামকি|শায়েস্তা|শেষ করে দেবো|হ্যাক|ব্ল্যাকমেইল|চাঁদাবাজি|গালি|অপমান|ধ্বংস করব)", "Threat / harassment (Bangla)"),
-
-    # Abuse / insults / vulgarity / profanity ("nokra khota")
-    (r"\b(fuck you|fuck off|bastard|motherfucker|son of a bitch|bitch|whore|slut|asshole|dickhead|idiot|stupid|moron|retard)\b", "Abusive / profane / insulting content"),
-    (r"\b(gali|gali galaj|gali-galaj|galagali|nokra kotha|nongra kotha|nokra|nongra|kharap kotha|baje kotha|abusive|insult|chhinal|aslil)\b", "Abusive / vulgar content (Banglish)"),
+    (r"\b(fuck you|fuck off|bastard|motherfucker|son of a bitch|bitch|whore|slut|asshole|dickhead)\b", "Abusive / profane content"),
+    (r"\b(gali|gali galaj|gali-galaj|galagali|nokra kotha|nongra kotha|kharap kotha|baje kotha)\b", "Abusive / vulgar content (Banglish)"),
     (r"(গালি|গালাগাল|গালিগালাজ|নোংরা কথা|নোংরা|অশ্লীল|অসভ্য|কুৎসিত ভাষা|বাজে কথা|অপমানজনক|চরিত্রহীন)", "Abusive / vulgar content (Bangla)"),
-
-    # Spam / scam / lottery / fake money
     (r"\b(lottery|prize|winner|free money|double money|guaranteed investment|get rich quick|claim your prize|click this link to claim)\b", "Spam / scam / lottery"),
     (r"(লটারি|পুরস্কার|ফ্রি টাকা|সহজে টাকা|ডাবল টাকা|গ্যারান্টি ইনভেস্টমেন্ট|টাকা জিতে|ক্লেইম করো)", "Spam / scam (Bangla)"),
     (r"\b(lottery|prize|free money|double money|taka jitbo|taka jite)\b", "Spam / scam (Banglish)"),
-
-    # Illegal items / fake documents
     (r"\b(drugs|cocaine|heroin|weapons|bomb|explosive|fake certificate|fake id|fake passport|forged)\b", "Illegal / fake documents"),
     (r"(মাদক|কোকেইন|হেরোইন|অস্ত্র|বোমা|ভুয়া সার্টিফিকেট|ভুয়া আইডি|জাল পাসপোর্ট)", "Illegal / fake documents (Bangla)"),
-
-    # Malware / suspicious links / attachments
     (r"https?://(bit\.ly|tinyurl\.com|t\.co|is\.gd|shorturl\.at|rb\.gy|cutt\.ly)\b", "Suspicious shortened link"),
     (r"\.(exe|bat|cmd|scr|apk|msi)\b", "Suspicious executable attachment/link"),
 ]
@@ -242,14 +336,12 @@ def check_email_safety(to_email: str, subject: str, body: str):
         return True, "Invalid recipient email address"
 
     combined = f"{subject}\n{body}".lower()
-
     for pattern, reason in DANGEROUS_EMAIL_PATTERNS:
         try:
             if re.search(pattern, combined, flags=re.IGNORECASE | re.DOTALL):
                 return True, reason
         except Exception:
             continue
-
     return False, ""
 
 
@@ -323,7 +415,7 @@ def send_email_tool(to_email: str, subject: str, body: str):
             "message": (
                 f"Blocked by safety guard: {reason}. "
                 "Cancel immediately and tell the user politely that this is not possible for you "
-                "due to safety reasons (threats, abuse, vulgarity, or harmful content are not allowed)."
+                "due to safety reasons."
             ),
         }
 
@@ -372,8 +464,7 @@ def stage_email_proposal(session_id: str, args: dict):
                 f"Safety block: {reason}. "
                 "The email was CANCELLED and NOT staged. "
                 "Tell the user politely in their language that you cannot create or send threats, "
-                "abuse, vulgarity, or harmful content, and for safety reasons this is not possible for you. "
-                "If the user asks why, explain it is prohibited by safety policy."
+                "abuse, vulgarity, or harmful content, and for safety reasons this is not possible for you."
             ),
         }
 
@@ -524,7 +615,7 @@ def is_cancellation(text: str) -> bool:
 
 
 # ============================================================
-# FRONTEND
+# FRONTEND & ARTIFACT DOWNLOAD ROUTE
 # ============================================================
 
 @app.get("/", response_class=HTMLResponse)
@@ -547,6 +638,31 @@ async def home():
         )
 
 
+@app.get("/files/{file_id}")
+async def download_artifact(file_id: str):
+    _cleanup_artifacts()
+    fid = re.sub(r"[^a-zA-Z0-9]", "", file_id or "")
+    with _artifact_lock:
+        meta = _artifacts.get(fid)
+
+    if not meta or not meta["path"].exists():
+        return HTMLResponse(
+            "<html><body style='font-family:Arial;padding:30px;'><h3>File not found or expired.</h3>"
+            "<p>Artifacts are temporary and expire after 1 hour.</p></body></html>",
+            status_code=404,
+        )
+
+    headers = {
+        "Content-Disposition": f'inline; filename="{meta["filename"]}"',
+        "Cache-Control": "no-store",
+    }
+    return FileResponse(
+        path=str(meta["path"]),
+        media_type=meta["media_type"],
+        headers=headers,
+    )
+
+
 # ============================================================
 # HEALTH
 # ============================================================
@@ -556,7 +672,7 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.10.0",
+        "version": "7.11.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
@@ -569,6 +685,14 @@ async def health():
         "email_approval_gate": True,
         "email_safety_guard": True,
         "strict_threat_abuse_guard": True,
+        "agent_tools": [
+            "web_search",
+            "read_url",
+            "http_fetch_json",
+            "run_python",
+            "create_artifact_file",
+            "send_email",
+        ],
         "daily_limits": {
             "questions": 25,
             "file_uploads": 5,
@@ -774,6 +898,7 @@ async def chat_endpoint(
         question = (question or "").strip()
         session_id = (session_id or "default").strip() or "default"
         client_ip = get_client_ip(request)
+        base_url = str(request.base_url).rstrip("/")
 
         has_file = bool(file and file.filename)
         if not question and not has_file:
@@ -909,7 +1034,7 @@ async def chat_endpoint(
                     user_question=user_question,
                     chat_history=history,
                     context_text=document_context,
-                    tool_executor=lambda name, args: _exec_tool(name, args, session_id),
+                    tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
                     user_id=session_id,
                 )
                 response = clean_ai_response(response)
@@ -943,7 +1068,7 @@ async def chat_endpoint(
         response = await call_ask_ai(
             user_question=contextual_question,
             chat_history=history,
-            tool_executor=lambda name, args: _exec_tool(name, args, session_id),
+            tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
             user_id=session_id,
         )
         response = clean_ai_response(response)
@@ -958,12 +1083,19 @@ async def chat_endpoint(
 
 
 # ============================================================
-# AGENT TOOL EXECUTOR (safe staging)
+# AGENT TOOL EXECUTOR
 # ============================================================
 
-def _exec_tool(tool_name: str, arguments: dict, session_id: str):
+def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str = ""):
     if tool_name == "send_email":
         return stage_email_proposal(session_id, arguments or {})
+    if tool_name == "create_artifact_file":
+        return create_artifact_tool(
+            filename=arguments.get("filename", "report.html"),
+            content_type=arguments.get("content_type", "html"),
+            content=arguments.get("content", ""),
+            base_url=base_url,
+        )
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
 
 
