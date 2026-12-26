@@ -1,7 +1,7 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.14)
-# Priority GitHub Fields (stars always kept) + Clean Human Sources
-# Tools: web_search, read_url, http_fetch_json,
+# ZENTHOR - AI BRAIN (v7.15)
+# Built-in get_weather(city) Tool for Natural User Queries
+# Tools: get_weather, web_search, read_url, http_fetch_json,
 #        run_python, create_artifact_file, send_email
 # ============================================================
 
@@ -55,10 +55,29 @@ _available_models = None
 
 
 # ============================================================
-# AGENT TOOLS (6 Tools)
+# AGENT TOOLS (7 Tools - now with get_weather)
 # ============================================================
 
 TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": (
+                "Get current weather and up to 3-day forecast for any city worldwide. "
+                "Use automatically when user asks about weather/temperature/forecast. "
+                "User only gives city name; do NOT ask user for API URLs."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "description": "City name, e.g. Dhaka, Delhi, New York"},
+                    "days": {"type": "integer", "description": "Forecast days (1 to 3), default 3"},
+                },
+                "required": ["city"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -89,8 +108,7 @@ TOOLS = [
             "name": "http_fetch_json",
             "description": (
                 "Fetch live structured data from a public JSON API or RSS feed. "
-                "For GitHub repository search, key fields like full_name and stargazers_count "
-                "are automatically preserved and per_page is capped to 5."
+                "For GitHub repository search, per_page is automatically capped to 5."
             ),
             "parameters": {
                 "type": "object",
@@ -159,10 +177,10 @@ TOOLS = [
 CURRENT_KEYWORDS = [
     "latest", "today", "current", "now", "recent", "news", "update",
     "price", "cost", "worth", "net worth", "salary", "market cap",
-    "valuation", "score", "ranking", "weather", "release date",
+    "valuation", "score", "ranking", "weather", "temperature", "forecast", "release date",
     "আজ", "এখন", "বর্তমান", "সর্বশেষ", "খবর", "আপডেট", "দাম",
-    "মূল্য", "আবহাওয়া", "স্কোর", "র‍্যাংক",
-    "noticia", "noticias", "hoy", "precio", "أخبار", "اليوم",
+    "মূল্য", "আবহাওয়া", "তাপমাত্রা", "স্কোর", "র‍্যাংক",
+    "noticia", "noticias", "hoy", "precio", "clima", "temperatura", "أخبار", "اليوم", "الطقس",
 ]
 
 EMAIL_ACTION_HINTS = [
@@ -173,8 +191,8 @@ EMAIL_ACTION_HINTS = [
 DATA_ACTION_HINTS = [
     "calculate", "compute", "sum", "average", "percentage", "percent",
     "statistics", "csv", "json", "api", "rss", "github", "report",
-    "chart", "table", "download", "export", "artifact", "file",
-    "হিসাব", "গণনা", "গড়", "শতাংশ", "রিপোর্ট", "টেবিল", "ডাউনলোড",
+    "chart", "table", "download", "export", "artifact", "file", "compare", "comparison",
+    "হিসাব", "গণনা", "গড়", "শতাংশ", "রিপোর্ট", "টেবিল", "ডাউনলোড", "তুলনা",
 ]
 
 
@@ -234,7 +252,243 @@ def friendly_tool_fail_message(user_question: str) -> str:
 
 
 # ============================================================
-# WEB SEARCH (Human-Friendly Sources)
+# SAFE URL & FETCH (Auto GitHub Token + per_page=5)
+# ============================================================
+
+def _is_safe_url(url: str) -> tuple[bool, str]:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False, "Only http/https URLs allowed."
+        host = parsed.hostname
+        if not host or host.lower() in ("localhost", "127.0.0.1", "::1"):
+            return False, "Local URLs not allowed."
+        for info in socket.getaddrinfo(host, None):
+            ip = ipaddress.ip_address(info[4][0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                return False, "Internal/private URLs blocked."
+        return True, ""
+    except Exception as e:
+        return False, f"URL validation failed: {e}"
+
+
+def _extract_html_text(raw_html: str) -> tuple[str, str]:
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.I | re.S)
+    if m:
+        title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+    text = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
+    text = re.sub(r"<(br|p|div|li|h[1-6]|tr)[^>]*>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n\n", text)
+    return title, text.strip()
+
+
+def _auto_fix_url_for_tokens(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host == "api.github.com" and "/search/" in parsed.path:
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                per_page = int((qs.get("per_page") or ["0"])[0])
+            except Exception:
+                per_page = 0
+            if per_page <= 0 or per_page > 5:
+                qs["per_page"] = ["5"]
+                new_query = urllib.parse.urlencode(qs, doseq=True)
+                return urllib.parse.urlunparse(parsed._replace(query=new_query))
+    except Exception:
+        pass
+    return url
+
+
+def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: int = 12):
+    safe, reason = _is_safe_url(url)
+    if not safe:
+        return None, None, None, reason
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
+        "Accept": accept,
+    }
+
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if host == "api.github.com" and GITHUB_TOKEN:
+            headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+            headers["X-GitHub-Api-Version"] = "2022-11-28"
+    except Exception:
+        pass
+
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read(max_bytes)
+            charset = resp.headers.get_content_charset() or "utf-8"
+        return raw, ct, charset, ""
+    except urllib.error.HTTPError as e:
+        extra = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:200]
+            if body:
+                extra = f" | {body}"
+        except Exception:
+            pass
+        if e.code == 403 and "api.github.com" in (url or "").lower():
+            return None, None, None, "HTTP 403 (GitHub API rate limit). Do NOT retry this URL."
+        return None, None, None, f"HTTP {e.code}{extra}"
+    except Exception as e:
+        return None, None, None, f"Fetch failed: {e}"
+
+
+# ============================================================
+# BUILT-IN GET_WEATHER TOOL (Natural user-friendly)
+# ============================================================
+
+def _weather_via_wttr(city: str, days: int = 3):
+    encoded = urllib.parse.quote(city.strip())
+    url = f"https://wttr.in/{encoded}?format=j1"
+    raw_bytes, content_type, charset, err = _fetch_url_bytes(
+        url, "application/json, text/plain, */*", max_bytes=200_000, timeout=10
+    )
+    if err:
+        return None, err
+    try:
+        data = json.loads(raw_bytes.decode(charset or "utf-8", errors="ignore"))
+    except Exception as e:
+        return None, f"wttr JSON parse error: {e}"
+
+    current = (data.get("current_condition") or [{}])[0]
+    desc = ""
+    try:
+        desc = (current.get("weatherDesc") or [{}])[0].get("value") or ""
+    except Exception:
+        pass
+
+    forecast = []
+    for day in (data.get("weather") or [])[: max(1, min(3, days))]:
+        forecast.append({
+            "date": day.get("date"),
+            "max_c": day.get("maxtempC"),
+            "min_c": day.get("mintempC"),
+        })
+
+    return {
+        "status": "success",
+        "city": city,
+        "source": "wttr.in",
+        "current": {
+            "temp_c": current.get("temp_C"),
+            "feels_like_c": current.get("FeelsLikeC"),
+            "condition": desc,
+            "humidity": current.get("humidity"),
+            "wind_kmph": current.get("windspeedKmph"),
+        },
+        "forecast": forecast,
+    }, ""
+
+
+def _weather_via_open_meteo(city: str, days: int = 3):
+    # 1) Geocoding
+    geo_url = (
+        "https://geocoding-api.open-meteo.com/v1/search?name="
+        + urllib.parse.quote(city.strip())
+        + "&count=1&language=en&format=json"
+    )
+    raw, _, charset, err = _fetch_url_bytes(geo_url, "application/json", max_bytes=100_000, timeout=10)
+    if err:
+        return None, err
+    try:
+        geo = json.loads(raw.decode(charset or "utf-8", errors="ignore"))
+        result = (geo.get("results") or [None])[0]
+        if not result:
+            return None, f"City not found: {city}"
+        lat, lon = result["latitude"], result["longitude"]
+        resolved_name = result.get("name") or city
+        country = result.get("country") or ""
+    except Exception as e:
+        return None, f"Geocoding error: {e}"
+
+    # 2) Forecast
+    fc_url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+        f"&current=temperature_2m,relative_humidity_2m,wind_speed_10m"
+        f"&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days={max(1, min(3, days))}"
+    )
+    raw2, _, charset2, err2 = _fetch_url_bytes(fc_url, "application/json", max_bytes=100_000, timeout=10)
+    if err2:
+        return None, err2
+    try:
+        fc = json.loads(raw2.decode(charset2 or "utf-8", errors="ignore"))
+    except Exception as e:
+        return None, f"Forecast parse error: {e}"
+
+    current = fc.get("current") or {}
+    daily = fc.get("daily") or {}
+    dates = daily.get("time") or []
+    maxs = daily.get("temperature_2m_max") or []
+    mins = daily.get("temperature_2m_min") or []
+
+    forecast = []
+    for i, d in enumerate(dates[: max(1, min(3, days))]):
+        forecast.append({
+            "date": d,
+            "max_c": maxs[i] if i < len(maxs) else None,
+            "min_c": mins[i] if i < len(mins) else None,
+        })
+
+    return {
+        "status": "success",
+        "city": f"{resolved_name}, {country}".strip(", "),
+        "source": "open-meteo",
+        "current": {
+            "temp_c": current.get("temperature_2m"),
+            "humidity": current.get("relative_humidity_2m"),
+            "wind_kmph": current.get("wind_speed_10m"),
+        },
+        "forecast": forecast,
+    }, ""
+
+
+def run_get_weather_tool(city: str, days: int = 3) -> dict:
+    city = (city or "").strip()
+    if not city:
+        return {"status": "error", "message": "City name is empty."}
+    try:
+        days = int(days or 3)
+    except Exception:
+        days = 3
+    days = max(1, min(3, days))
+
+    # Try wttr.in first (very reliable, keyless)
+    res, err = _weather_via_wttr(city, days)
+    if res:
+        return res
+
+    # Fallback: Open-Meteo (geocoding + forecast)
+    res2, err2 = _weather_via_open_meteo(city, days)
+    if res2:
+        return res2
+
+    return {
+        "status": "error",
+        "message": f"Could not fetch weather for '{city}'. wttr error: {err}; open-meteo error: {err2}",
+    }
+
+
+# ============================================================
+# WEB SEARCH
 # ============================================================
 
 def _is_youtube_url(url: str) -> bool:
@@ -353,107 +607,6 @@ def run_web_search_tool(query: str) -> dict:
     }
 
 
-# ============================================================
-# SAFE URL & FETCH (GitHub Token + per_page=5)
-# ============================================================
-
-def _is_safe_url(url: str) -> tuple[bool, str]:
-    try:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False, "Only http/https URLs allowed."
-        host = parsed.hostname
-        if not host or host.lower() in ("localhost", "127.0.0.1", "::1"):
-            return False, "Local URLs not allowed."
-        for info in socket.getaddrinfo(host, None):
-            ip = ipaddress.ip_address(info[4][0])
-            if (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_link_local
-                or ip.is_multicast
-                or ip.is_reserved
-                or ip.is_unspecified
-            ):
-                return False, "Internal/private URLs blocked."
-        return True, ""
-    except Exception as e:
-        return False, f"URL validation failed: {e}"
-
-
-def _extract_html_text(raw_html: str) -> tuple[str, str]:
-    title = ""
-    m = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.I | re.S)
-    if m:
-        title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
-    text = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
-    text = re.sub(r"<(br|p|div|li|h[1-6]|tr)[^>]*>", "\n", text, flags=re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = html.unescape(text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n\s*\n+", "\n\n", text)
-    return title, text.strip()
-
-
-def _auto_fix_url_for_tokens(url: str) -> str:
-    try:
-        parsed = urllib.parse.urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if host == "api.github.com" and "/search/" in parsed.path:
-            qs = urllib.parse.parse_qs(parsed.query)
-            try:
-                per_page = int((qs.get("per_page") or ["0"])[0])
-            except Exception:
-                per_page = 0
-            if per_page <= 0 or per_page > 5:
-                qs["per_page"] = ["5"]
-                new_query = urllib.parse.urlencode(qs, doseq=True)
-                return urllib.parse.urlunparse(parsed._replace(query=new_query))
-    except Exception:
-        pass
-    return url
-
-
-def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: int = 12):
-    safe, reason = _is_safe_url(url)
-    if not safe:
-        return None, None, None, reason
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
-        "Accept": accept,
-    }
-
-    try:
-        host = (urllib.parse.urlparse(url).hostname or "").lower()
-        if host == "api.github.com" and GITHUB_TOKEN:
-            headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-            headers["X-GitHub-Api-Version"] = "2022-11-28"
-    except Exception:
-        pass
-
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ct = (resp.headers.get("Content-Type") or "").lower()
-            raw = resp.read(max_bytes)
-            charset = resp.headers.get_content_charset() or "utf-8"
-        return raw, ct, charset, ""
-    except urllib.error.HTTPError as e:
-        extra = ""
-        try:
-            body = e.read().decode("utf-8", errors="ignore")[:200]
-            if body:
-                extra = f" | {body}"
-        except Exception:
-            pass
-        if e.code == 403 and "api.github.com" in (url or "").lower():
-            return None, None, None, "HTTP 403 (GitHub API rate limit). Do NOT retry this URL."
-        return None, None, None, f"HTTP {e.code}{extra}"
-    except Exception as e:
-        return None, None, None, f"Fetch failed: {e}"
-
-
 def run_read_url_tool(url: str) -> dict:
     url = (url or "").strip()
     if not url:
@@ -474,7 +627,7 @@ def run_read_url_tool(url: str) -> dict:
 
 
 # ============================================================
-# SMART JSON TRIMMER (GitHub stars always preserved!)
+# SMART JSON TRIMMER
 # ============================================================
 
 NOISE_KEYS = {
@@ -511,13 +664,11 @@ def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 
     if isinstance(obj, dict):
         trimmed = {}
 
-        # Special handling: GitHub owner -> keep only login (avoid huge URL noise)
         if "owner" in obj and isinstance(obj.get("owner"), dict):
             login = obj["owner"].get("login")
             if login:
                 trimmed["owner_login"] = login
 
-        # First keep priority keys present in this dict
         for pk in PRIORITY_KEYS:
             if pk in obj:
                 k_low = pk.lower()
@@ -525,7 +676,6 @@ def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 
                     continue
                 trimmed[pk] = _trim_json_for_llm(obj[pk], depth + 1, max_items, max_keys, max_str)
 
-        # Then keep other non-noise keys up to max_keys
         kept = len(trimmed)
         for k, v in obj.items():
             k_str = str(k)
@@ -758,31 +908,47 @@ def build_system_prompt():
     prompt += """
 
 ============================================================
-TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
+TOOL GUIDE (NATURAL USER QUERIES - NO URL NEEDED)
 ============================================================
 
-1. web_search(query) -> live Google results.
+Normal users do NOT know API URLs, JSON, or Python. They ask naturally in any language.
+Automatically choose the right tool without asking the user for URLs or technical details.
+
+1. get_weather(city, days=3) -> current weather + 3-day forecast.
+   Use automatically when user asks about weather/temperature/forecast in any language
+   (e.g., "ঢাকা আর দিল্লির আবহাওয়া তুলনা করো" / "Weather in New York today?").
+   NEVER ask the user for an API URL for weather.
+
+2. web_search(query) -> live Google results for news/current events.
    For repository/code/documentation questions, prefer github.com or official docs links
    and avoid YouTube links unless the user explicitly asks for videos.
-2. read_url(url) -> webpage text.
-3. http_fetch_json(url) -> compact structured API/RSS data.
-   GitHub per_page is auto-capped to 5. Priority fields like full_name and stargazers_count are preserved.
-4. run_python(code) -> exact math/data analysis.
-   CRITICAL RULES:
-   - Write Python in ONE SINGLE LINE using semicolons (;).
-   - NEVER use newlines inside code or paste raw JSON/triple quotes.
-   - Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io.
-   - Always print() the final result.
-5. create_artifact_file(filename, content_type, content) -> downloadable file + URL.
-6. send_email(...) -> stage email proposal (requires confirmation).
 
-OUTPUT & SOURCES RULES FOR USERS:
-- NEVER show raw API URLs (like api.github.com) or raw.githubusercontent.com links in your final Sources.
-- Cite human-friendly links only, e.g. https://github.com/owner/repo or official article/docs links.
-- If a tool result already includes full_name and stargazers_count, do NOT say stars are missing;
-  directly use them in Python and create the requested CSV/artifact.
-- If a tool returns HTTP 403 / rate limit, do NOT retry the same URL.
-  Politely tell the user in their language and suggest trying again shortly.
+3. read_url(url) -> read main text of a webpage.
+
+4. http_fetch_json(url) -> compact structured API/RSS data.
+   Use for live APIs when needed (e.g., GitHub API, exchange rates, Wikipedia API).
+   GitHub per_page is auto-capped to 5. Priority fields like full_name & stargazers_count are preserved.
+
+5. run_python(code) -> exact math/data comparison/analysis.
+   Write Python in ONE SINGLE LINE using semicolons (;). No newlines or raw JSON.
+   Always print() the result. Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io.
+
+6. create_artifact_file(filename, content_type, content) -> downloadable HTML/CSV/SVG/MD file + URL.
+
+7. send_email(to_email, subject, body) -> stage email proposal (requires user confirmation).
+
+MULTI-STEP NATURAL WORKFLOW EXAMPLE:
+User: "ঢাকা আর দিল্লির আজকের আবহাওয়া তুলনা করে CSV বানাও আর বন্ধুকে ইমেইল ড্রাফট করো, ইমেইল friend@example.com, amar nam Imran"
+-> get_weather(city="Dhaka", days=3)
+-> get_weather(city="Delhi", days=3)
+-> create_artifact_file(...)  (CSV or HTML comparison)
+-> send_email(...)            (staged draft with summary + file link)
+-> Ask user in Bangla: "আমি কি এই ইমেইলটি পাঠিয়ে দেবো?"
+
+OUTPUT & SOURCES RULES:
+- NEVER show raw API URLs (like api.github.com or wttr.in) in final Sources.
+- Cite human-friendly links only (github.com, official docs, articles).
+- If a tool returns HTTP 429/403/rate limit, do NOT retry blindly. Tell the user politely in their language.
 """
     return prompt
 
@@ -845,7 +1011,7 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
-# CLEAN SOURCE FOOTER (No raw API/JSON links)
+# CLEAN SOURCE FOOTER
 # ============================================================
 
 def _dedupe_sources(sources: list) -> list:
@@ -870,7 +1036,7 @@ def _footer_label_for_question(question: str) -> str:
         return "**المصادر:**"
     if re.search(r"[\u0980-\u09FF]", q_raw):
         return "**সূত্র:**"
-    if any(h in q for h in ("¿", "qué", "noticia", "hoy", "correo", "mañana", "inteligencia", "últimas")):
+    if any(h in q for h in ("¿", "qué", "noticia", "hoy", "correo", "mañana", "inteligencia", "últimas", "clima")):
         return "**Fuentes:**"
     if any(h in q for h in ("quelle", "aujourd", "bonjour", "nouvelles")):
         return "**Sources :**"
@@ -902,6 +1068,8 @@ def _append_source_footer(answer: str, sources: list, question: str = "") -> str
 # ============================================================
 
 def _exec_tool_local(tool_name, args, fallback_executor):
+    if tool_name == "get_weather":
+        return run_get_weather_tool(args.get("city", ""), args.get("days", 3))
     if tool_name == "web_search":
         return run_web_search_tool(args.get("query", ""))
     if tool_name == "read_url":
@@ -933,7 +1101,7 @@ def _tool_signature(tool_name: str, args: dict) -> str:
 
 
 def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATURE, user_question=""):
-    max_iterations = max(4, min(7, (MAX_AGENT_ITERATIONS or 6) + 1))
+    max_iterations = max(5, min(8, (MAX_AGENT_ITERATIONS or 6) + 2))
     collected_sources = []
     read_urls_used = set()
     seen_tool_calls = set()
@@ -1050,7 +1218,6 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 result = {"status": "error", "message": f"Tool error: {e}"}
             print(f"📋 Result: {str(result)[:160]}")
 
-            # Don't add raw API/raw.githubusercontent links to user-facing sources
             if tool_name == "read_url" and isinstance(result, dict) and result.get("status") == "success":
                 url = result.get("url")
                 if url and not _is_technical_raw_url(url):
