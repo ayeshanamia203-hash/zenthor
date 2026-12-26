@@ -1,6 +1,6 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.13)
-# GitHub Token Support + Smart Source Filtering + Duplicate Guard
+# ZENTHOR - AI BRAIN (v7.14)
+# Priority GitHub Fields (stars always kept) + Clean Human Sources
 # Tools: web_search, read_url, http_fetch_json,
 #        run_python, create_artifact_file, send_email
 # ============================================================
@@ -39,10 +39,6 @@ from config import (
     MAX_AGENT_ITERATIONS,
     GITHUB_TOKEN,
 )
-
-# ============================================================
-# RAG ENGINE
-# ============================================================
 
 rag = None
 RAG_AVAILABLE = False
@@ -93,7 +89,8 @@ TOOLS = [
             "name": "http_fetch_json",
             "description": (
                 "Fetch live structured data from a public JSON API or RSS feed. "
-                "For GitHub repository search, per_page is automatically capped to 5."
+                "For GitHub repository search, key fields like full_name and stargazers_count "
+                "are automatically preserved and per_page is capped to 5."
             ),
             "parameters": {
                 "type": "object",
@@ -237,12 +234,21 @@ def friendly_tool_fail_message(user_question: str) -> str:
 
 
 # ============================================================
-# WEB SEARCH (Smart No-YouTube Filter)
+# WEB SEARCH (Human-Friendly Sources)
 # ============================================================
 
 def _is_youtube_url(url: str) -> bool:
     u = (url or "").lower()
     return "youtube.com" in u or "youtu.be" in u
+
+
+def _is_technical_raw_url(url: str) -> bool:
+    u = (url or "").lower()
+    return (
+        "api.github.com" in u
+        or "raw.githubusercontent.com" in u
+        or u.endswith(".json")
+    )
 
 
 def _wants_video(query: str) -> bool:
@@ -273,15 +279,20 @@ def _filter_organic_results(organic: list, query: str) -> list:
         return []
     if _wants_video(query):
         return organic[:SERPER_RESULTS]
-    # Prefer github.com / docs / articles over YouTube
-    non_yt = [it for it in organic if not _is_youtube_url(it.get("link") or "")]
+
+    non_yt = [
+        it for it in organic
+        if not _is_youtube_url(it.get("link") or "")
+        and not _is_technical_raw_url(it.get("link") or "")
+    ]
     yt = [it for it in organic if _is_youtube_url(it.get("link") or "")]
-    # If user asked about github/repos, prioritize github.com links
+
     q = (query or "").lower()
     if "github" in q or "repository" in q or "repositories" in q or "repo" in q:
         gh = [it for it in non_yt if "github.com" in (it.get("link") or "").lower()]
         others = [it for it in non_yt if "github.com" not in (it.get("link") or "").lower()]
         non_yt = gh + others
+
     return (non_yt + yt)[:SERPER_RESULTS]
 
 
@@ -316,7 +327,7 @@ def _extract_sources_from_serper(data: dict, query: str = "") -> list:
     sources = []
     for item in organic:
         link = (item.get("link") or "").strip()
-        if link:
+        if link and not _is_technical_raw_url(link):
             sources.append({
                 "title": (item.get("title") or "").strip() or urllib.parse.urlparse(link).netloc,
                 "url": link,
@@ -343,7 +354,7 @@ def run_web_search_tool(query: str) -> dict:
 
 
 # ============================================================
-# SAFE URL & FETCH (Auto GitHub per_page=5 + GITHUB_TOKEN)
+# SAFE URL & FETCH (GitHub Token + per_page=5)
 # ============================================================
 
 def _is_safe_url(url: str) -> tuple[bool, str]:
@@ -413,7 +424,6 @@ def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: i
         "Accept": accept,
     }
 
-    # Add GitHub token if API call and token configured
     try:
         host = (urllib.parse.urlparse(url).hostname or "").lower()
         if host == "api.github.com" and GITHUB_TOKEN:
@@ -453,7 +463,7 @@ def run_read_url_tool(url: str) -> dict:
     if err:
         return {"status": "error", "message": err}
     raw_text = raw_bytes.decode(charset, errors="ignore")
-    if "text/plain" in (content_type or ""):
+    if "text/plain" in (content_type or "") or url.lower().endswith((".md", ".txt")):
         title, text = url, raw_text[:2000]
     else:
         title, text = _extract_html_text(raw_text)
@@ -464,7 +474,7 @@ def run_read_url_tool(url: str) -> dict:
 
 
 # ============================================================
-# COMPACT JSON TRIMMER
+# SMART JSON TRIMMER (GitHub stars always preserved!)
 # ============================================================
 
 NOISE_KEYS = {
@@ -483,19 +493,45 @@ NOISE_KEYS = {
     "notifications_url", "labels_url", "releases_url",
     "deployments_url", "git_url", "ssh_url", "clone_url", "svn_url",
     "homepage", "has_pages", "disabled", "archived", "visibility",
-    "default_branch", "permissions",
+    "default_branch", "permissions", "private", "fork",
+    "user_view_type", "incomplete_results", "total_count",
+}
+
+PRIORITY_KEYS = {
+    "full_name", "name", "stargazers_count", "forks_count",
+    "language", "description", "html_url", "updated_at", "pushed_at",
+    "title", "url", "value", "temp", "temperature_2m_max",
+    "temperature_2m_min", "time", "rates", "amount", "result",
 }
 
 
-def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 8, max_str: int = 120):
+def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 12, max_str: int = 120):
     if depth > 4:
         return "..."
     if isinstance(obj, dict):
         trimmed = {}
-        kept = 0
+
+        # Special handling: GitHub owner -> keep only login (avoid huge URL noise)
+        if "owner" in obj and isinstance(obj.get("owner"), dict):
+            login = obj["owner"].get("login")
+            if login:
+                trimmed["owner_login"] = login
+
+        # First keep priority keys present in this dict
+        for pk in PRIORITY_KEYS:
+            if pk in obj:
+                k_low = pk.lower()
+                if k_low in NOISE_KEYS:
+                    continue
+                trimmed[pk] = _trim_json_for_llm(obj[pk], depth + 1, max_items, max_keys, max_str)
+
+        # Then keep other non-noise keys up to max_keys
+        kept = len(trimmed)
         for k, v in obj.items():
             k_str = str(k)
             k_low = k_str.lower()
+            if k_str in trimmed or k_low == "owner":
+                continue
             if k_low in NOISE_KEYS:
                 continue
             if k_low.endswith("_url") and k_low not in ("html_url", "url"):
@@ -505,7 +541,9 @@ def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 
                 break
             trimmed[k_str[:40]] = _trim_json_for_llm(v, depth + 1, max_items, max_keys, max_str)
             kept += 1
+
         return trimmed
+
     if isinstance(obj, list):
         items = [
             _trim_json_for_llm(v, depth + 1, max_items, max_keys, max_str)
@@ -514,8 +552,10 @@ def _trim_json_for_llm(obj, depth: int = 0, max_items: int = 5, max_keys: int = 
         if len(obj) > max_items:
             items.append(f"... ({len(obj) - max_items} more)")
         return items
+
     if isinstance(obj, str):
         return obj[:max_str] + "..." if len(obj) > max_str else obj
+
     return obj
 
 
@@ -552,16 +592,16 @@ def run_http_fetch_json_tool(url: str) -> dict:
         parsed = json.loads(raw_text)
         trimmed = _trim_json_for_llm(parsed)
         pretty = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-        if len(pretty) > 2200:
-            pretty = pretty[:2200] + "...[truncated]"
+        if len(pretty) > 2500:
+            pretty = pretty[:2500] + "...[truncated]"
         return {
             "status": "success",
             "url": url,
             "content_type": "json",
             "data": pretty,
             "hint": (
-                "Compact trimmed JSON. Do NOT paste raw JSON into run_python. "
-                "Use only a few numbers/names and write Python in ONE single line."
+                "Compact trimmed JSON with priority fields like full_name and stargazers_count preserved. "
+                "Do NOT paste raw JSON into run_python. Use extracted values in ONE single-line Python."
             ),
         }
     except Exception:
@@ -726,7 +766,7 @@ TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
    and avoid YouTube links unless the user explicitly asks for videos.
 2. read_url(url) -> webpage text.
 3. http_fetch_json(url) -> compact structured API/RSS data.
-   GitHub per_page is auto-capped to 5—do NOT request more.
+   GitHub per_page is auto-capped to 5. Priority fields like full_name and stargazers_count are preserved.
 4. run_python(code) -> exact math/data analysis.
    CRITICAL RULES:
    - Write Python in ONE SINGLE LINE using semicolons (;).
@@ -736,11 +776,13 @@ TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
 5. create_artifact_file(filename, content_type, content) -> downloadable file + URL.
 6. send_email(...) -> stage email proposal (requires confirmation).
 
-TOOL-CALL JSON RULES:
-- Every tool call arguments MUST be valid JSON.
-- Call ONE tool at a time.
-- If a tool returns HTTP 403 / rate limit / error, DO NOT call the same tool+URL again.
-  Instead, politely tell the user in their language what happened and suggest trying again in a minute.
+OUTPUT & SOURCES RULES FOR USERS:
+- NEVER show raw API URLs (like api.github.com) or raw.githubusercontent.com links in your final Sources.
+- Cite human-friendly links only, e.g. https://github.com/owner/repo or official article/docs links.
+- If a tool result already includes full_name and stargazers_count, do NOT say stars are missing;
+  directly use them in Python and create the requested CSV/artifact.
+- If a tool returns HTTP 403 / rate limit, do NOT retry the same URL.
+  Politely tell the user in their language and suggest trying again shortly.
 """
     return prompt
 
@@ -803,14 +845,14 @@ def _ask_groq_agent(messages, temperature=FACTUAL_TEMPERATURE):
 
 
 # ============================================================
-# SOURCE FOOTER
+# CLEAN SOURCE FOOTER (No raw API/JSON links)
 # ============================================================
 
 def _dedupe_sources(sources: list) -> list:
     seen, result = set(), []
     for src in sources:
         url = (src.get("url") or "").strip()
-        if not url:
+        if not url or _is_technical_raw_url(url):
             continue
         key = url.rstrip("/").lower()
         if key in seen:
@@ -843,6 +885,8 @@ def _append_source_footer(answer: str, sources: list, question: str = "") -> str
     if not answer or not sources:
         return answer
     deduped = _dedupe_sources(sources)[:3]
+    if not deduped:
+        return answer
     missing = [s for s in deduped if s["url"] not in answer and s["url"].rstrip("/") not in answer]
     if not missing:
         return answer
@@ -854,7 +898,7 @@ def _append_source_footer(answer: str, sources: list, question: str = "") -> str
 
 
 # ============================================================
-# AGENT LOOP (Duplicate Guard + 429 Fallback + Friendly Max-Iter)
+# AGENT LOOP
 # ============================================================
 
 def _exec_tool_local(tool_name, args, fallback_executor):
@@ -1006,9 +1050,10 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 result = {"status": "error", "message": f"Tool error: {e}"}
             print(f"📋 Result: {str(result)[:160]}")
 
+            # Don't add raw API/raw.githubusercontent links to user-facing sources
             if tool_name == "read_url" and isinstance(result, dict) and result.get("status") == "success":
                 url = result.get("url")
-                if url:
+                if url and not _is_technical_raw_url(url):
                     read_urls_used.add(url)
                     collected_sources.insert(0, {"title": result.get("title") or url, "url": url})
             elif tool_name == "web_search" and isinstance(result, dict) and result.get("status") == "success":
