@@ -1,6 +1,6 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.12)
-# Auto GitHub Safe + Duplicate Tool Guard + 429 Fallback
+# ZENTHOR - AI BRAIN (v7.13)
+# GitHub Token Support + Smart Source Filtering + Duplicate Guard
 # Tools: web_search, read_url, http_fetch_json,
 #        run_python, create_artifact_file, send_email
 # ============================================================
@@ -37,6 +37,7 @@ from config import (
     DEFAULT_MAX_TOKENS,
     MAX_HISTORY_MESSAGES,
     MAX_AGENT_ITERATIONS,
+    GITHUB_TOKEN,
 )
 
 # ============================================================
@@ -207,7 +208,7 @@ def looks_like_data_action(question: str) -> bool:
 
 def is_bangla_like(text: str) -> bool:
     return bool(re.search(r"[\u0980-\u09FF]", text or "")) or bool(
-        re.search(r"\b(koro|pathao|likho|chai|daw|bolo|kemne|keno|hoyeche|koro|amar)\b", (text or "").lower())
+        re.search(r"\b(koro|pathao|likho|chai|daw|bolo|kemne|keno|hoyeche|amar)\b", (text or "").lower())
     )
 
 
@@ -226,18 +227,28 @@ def friendly_busy_message(user_question: str) -> str:
 def friendly_tool_fail_message(user_question: str) -> str:
     if is_bangla_like(user_question):
         return (
-            "দুঃখিত, বাইরের ডেটা সার্ভিস (যেমন GitHub API) এই মুহূর্তে রেট-লিমিটে আটকে গেছে। "
+            "দুঃখিত, বাইরের ডেটা সার্ভিস এই মুহূর্তে রেট-লিমিটে আটকে গেছে। "
             "অনুগ্রহ করে ১ মিনিট পর আবার চেষ্টা করুন, অথবা একটু ছোট করে জিজ্ঞেস করুন।"
         )
     return (
-        "Sorry, the external data service (e.g., GitHub API) is rate-limited right now. "
+        "Sorry, the external data service is rate-limited right now. "
         "Please try again in about a minute, or ask a slightly simpler question."
     )
 
 
 # ============================================================
-# WEB SEARCH
+# WEB SEARCH (Smart No-YouTube Filter)
 # ============================================================
+
+def _is_youtube_url(url: str) -> bool:
+    u = (url or "").lower()
+    return "youtube.com" in u or "youtu.be" in u
+
+
+def _wants_video(query: str) -> bool:
+    q = (query or "").lower()
+    return any(k in q for k in ("youtube", "video", "watch", "ভিডিও", "টিউটোরিয়াল"))
+
 
 def google_search(query: str) -> Optional[dict]:
     if not SERPER_API_KEY or not query:
@@ -257,7 +268,24 @@ def google_search(query: str) -> Optional[dict]:
         return None
 
 
-def format_search_results(data: dict) -> str:
+def _filter_organic_results(organic: list, query: str) -> list:
+    if not organic:
+        return []
+    if _wants_video(query):
+        return organic[:SERPER_RESULTS]
+    # Prefer github.com / docs / articles over YouTube
+    non_yt = [it for it in organic if not _is_youtube_url(it.get("link") or "")]
+    yt = [it for it in organic if _is_youtube_url(it.get("link") or "")]
+    # If user asked about github/repos, prioritize github.com links
+    q = (query or "").lower()
+    if "github" in q or "repository" in q or "repositories" in q or "repo" in q:
+        gh = [it for it in non_yt if "github.com" in (it.get("link") or "").lower()]
+        others = [it for it in non_yt if "github.com" not in (it.get("link") or "").lower()]
+        non_yt = gh + others
+    return (non_yt + yt)[:SERPER_RESULTS]
+
+
+def format_search_results(data: dict, query: str = "") -> str:
     if not data:
         return ""
     parts = []
@@ -267,9 +295,9 @@ def format_search_results(data: dict) -> str:
         if lines:
             parts.append("KNOWLEDGE GRAPH:\n" + "\n".join(lines))
 
-    organic = data.get("organic") or []
+    organic = _filter_organic_results(data.get("organic") or [], query)
     lines = []
-    for i, item in enumerate(organic[:SERPER_RESULTS], 1):
+    for i, item in enumerate(organic, 1):
         block = f"[{i}] {item.get('title') or ''}"
         if item.get("date"):
             block += f" ({item.get('date')})"
@@ -283,9 +311,10 @@ def format_search_results(data: dict) -> str:
     return "\n\n".join(parts).strip()
 
 
-def _extract_sources_from_serper(data: dict) -> list:
+def _extract_sources_from_serper(data: dict, query: str = "") -> list:
+    organic = _filter_organic_results((data or {}).get("organic") or [], query)
     sources = []
-    for item in (data.get("organic") or [])[:SERPER_RESULTS]:
+    for item in organic:
         link = (item.get("link") or "").strip()
         if link:
             sources.append({
@@ -302,19 +331,19 @@ def run_web_search_tool(query: str) -> dict:
     data = google_search(query)
     if not data:
         return {"status": "error", "message": "Web search failed."}
-    formatted = format_search_results(data)
+    formatted = format_search_results(data, query)
     if not formatted:
         return {"status": "error", "message": "No results."}
     return {
         "status": "success",
         "query": query,
         "results": formatted[:3000],
-        "sources": _extract_sources_from_serper(data),
+        "sources": _extract_sources_from_serper(data, query),
     }
 
 
 # ============================================================
-# SAFE URL & FETCH (with Auto GitHub per_page=5)
+# SAFE URL & FETCH (Auto GitHub per_page=5 + GITHUB_TOKEN)
 # ============================================================
 
 def _is_safe_url(url: str) -> tuple[bool, str]:
@@ -356,9 +385,6 @@ def _extract_html_text(raw_html: str) -> tuple[str, str]:
 
 
 def _auto_fix_url_for_tokens(url: str) -> str:
-    """
-    Users won't write per_page=5; auto-cap GitHub search results for free tier.
-    """
     try:
         parsed = urllib.parse.urlparse(url)
         host = (parsed.hostname or "").lower()
@@ -381,13 +407,22 @@ def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: i
     safe, reason = _is_safe_url(url)
     if not safe:
         return None, None, None, reason
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
-            "Accept": accept,
-        },
-    )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; ZenthorBot/1.0)",
+        "Accept": accept,
+    }
+
+    # Add GitHub token if API call and token configured
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if host == "api.github.com" and GITHUB_TOKEN:
+            headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+            headers["X-GitHub-Api-Version"] = "2022-11-28"
+    except Exception:
+        pass
+
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ct = (resp.headers.get("Content-Type") or "").lower()
@@ -501,7 +536,6 @@ def run_http_fetch_json_tool(url: str) -> dict:
     if not url:
         return {"status": "error", "message": "Empty URL."}
 
-    # ইউজার ছোট প্রম্পট দিলেও অটো per_page=5
     url = _auto_fix_url_for_tokens(url)
 
     raw_bytes, content_type, charset, err = _fetch_url_bytes(
@@ -631,7 +665,7 @@ def run_python_tool(code: str) -> dict:
 
 
 # ============================================================
-# MODEL SELECTION & GROQ (with 429 fallback)
+# MODEL SELECTION & GROQ
 # ============================================================
 
 def get_available_models():
@@ -688,6 +722,8 @@ TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
 ============================================================
 
 1. web_search(query) -> live Google results.
+   For repository/code/documentation questions, prefer github.com or official docs links
+   and avoid YouTube links unless the user explicitly asks for videos.
 2. read_url(url) -> webpage text.
 3. http_fetch_json(url) -> compact structured API/RSS data.
    GitHub per_page is auto-capped to 5—do NOT request more.
@@ -697,7 +733,6 @@ TOOL GUIDE (STRICT JSON & SINGLE-LINE PYTHON)
    - NEVER use newlines inside code or paste raw JSON/triple quotes.
    - Allowed imports ONLY: math, statistics, json, re, datetime, collections, itertools, fractions, decimal, csv, io.
    - Always print() the final result.
-   Example: `import statistics; nums=[10,20,30]; print(sum(nums), statistics.mean(nums))`
 5. create_artifact_file(filename, content_type, content) -> downloadable file + URL.
 6. send_email(...) -> stage email proposal (requires confirmation).
 
@@ -733,7 +768,6 @@ def _ask_groq(messages, temperature=DEFAULT_TEMPERATURE):
         except Exception as e:
             err_str = str(e)
             errors.append(f"{model_name}: {err_str[:200]}")
-            # 429 হলে পরের মডেলে দ্রুত সুইচ
             if _is_rate_limit_error(err_str) and idx < len(models) - 1:
                 time.sleep(0.5)
                 continue
@@ -867,7 +901,6 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
         message_obj, error = _ask_groq_agent(messages, temperature=temp)
 
         if error:
-            # Rate limit (429) হলে একবার ছোট বিরতি দিয়ে রিট্রাই, না হলে সুন্দর বার্তা
             if _is_rate_limit_error(error):
                 if not rate_limited_once:
                     rate_limited_once = True
@@ -987,7 +1020,6 @@ def _run_agent_loop(messages, tool_executor, base_temperature=DEFAULT_TEMPERATUR
                 "content": json.dumps(result, ensure_ascii=False),
             })
 
-    # Max iterations শেষ হলে সরাসরি কাঁচা এরর না দিয়ে উপলব্ধ ডেটা দিয়ে সংক্ষিপ্ত উত্তর বানানো
     print("⚠️ Max iterations reached. Asking model to summarize available data.")
     messages.append({
         "role": "system",
