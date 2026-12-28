@@ -958,7 +958,7 @@ function deleteSessionFromDB(id) {
 }
 
 /* ============================================================
-   DEFAULT WELCOME + SUGGESTIONS
+   DEFAULT WELCOME + ENGLISH-FIRST SUGGESTIONS (GLOBAL)
 ============================================================ */
 const DEFAULT_WELCOME = `
 <div class="welcome-screen" id="welcomeScreen">
@@ -967,15 +967,15 @@ const DEFAULT_WELCOME = `
     <h2>Hello, I'm Zenthor</h2>
     <p>Your autonomous AI agent. I can search live web, analyze PDFs, run Python math, create downloadable reports, and send emails with your approval.</p>
     <div class="suggestion-grid">
-        <div class="suggestion-chip" data-prompt="আজকের সবচেয়ে বড় AI খবর কী?">
+        <div class="suggestion-chip" data-prompt="What is the biggest AI news today? Cite your sources.">
             <i class="fa-solid fa-newspaper"></i>
             <div><strong>Latest AI News</strong><span>Live search with sources</span></div>
         </div>
-        <div class="suggestion-chip" data-prompt="ঢাকা ও দিল্লির আজকের আবহাওয়া তুলনা করে CSV রিপোর্ট বানাও">
+        <div class="suggestion-chip" data-prompt="Compare today's weather in New York and London and create a downloadable CSV report.">
             <i class="fa-solid fa-cloud-sun"></i>
             <div><strong>Weather Compare + CSV</strong><span>Live data + downloadable file</span></div>
         </div>
-        <div class="suggestion-chip" data-prompt="amar bondhuke ekta email likho je kal amake ashte deri hobe, email: friend@example.com, amar nam Imran">
+        <div class="suggestion-chip" data-prompt="Write an email to my friend saying I will be late tomorrow. Email: friend@example.com, my name is Imran.">
             <i class="fa-solid fa-envelope"></i>
             <div><strong>Draft an Email</strong><span>Human-in-the-loop approval</span></div>
         </div>
@@ -1094,7 +1094,7 @@ window.addEventListener("DOMContentLoaded", async function() {
 });
 
 /* ============================================================
-   AUTO-EXPANDING TEXTAREA (UP TO LIMIT) + ENTER = NEW LINE
+   AUTO-EXPANDING TEXTAREA + ENTER = NEW LINE
 ============================================================ */
 function autoResizeTextarea() {
     questionInput.style.height = "auto";
@@ -1113,14 +1113,12 @@ questionInput.addEventListener("input", function() {
     autoResizeTextarea();
 });
 
-/* Enter / Return key (next to space on mobile keyboard) adds a new line and expands up to limit.
-   To send: use the Send (↑) button, or press Ctrl+Enter / Cmd+Enter on desktop hardware keyboard. */
+/* Enter/Return adds newline & grows box. Send via Send button or Ctrl+Enter / Cmd+Enter */
 questionInput.addEventListener("keydown", function(e) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         handleSend();
     }
-    // Normal Enter key is NOT prevented -> inserts a newline naturally & textarea grows
 });
 
 function escapeHTML(text) {
@@ -1483,7 +1481,7 @@ function stopRecording() {
 }
 async function transcribeAudio(blob) {
     const formData = new FormData();
-    formData.append("audio", blob, "audio.webm");
+    formData.append("audio", blob, "audio/webm");
     try {
         const response = await fetch("/api/transcribe", { method: "POST", body: formData });
         const data = await response.json();
