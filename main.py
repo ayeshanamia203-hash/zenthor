@@ -1,8 +1,8 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.11)
-# Groq Text + Whisper + OpenRouter Vision + RAG + Limits
-# Email via Google Apps Script Webhook
-# Global Agentic Tools: Artifact Files + Python + JSON API
+# ZENTHOR - MAIN.PY (v7.12) - BUG-FIXED FULL FILE
+# Fixes: ambiguous email confirm, cancel-first order,
+#        stable user_id hook, XSS-safe artifacts, file caps,
+#        dry-run label, session cap, CORS, email validation
 # ============================================================
 
 import asyncio
@@ -19,11 +19,13 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from groq import Groq
 from openai import OpenAI
@@ -44,7 +46,6 @@ from config import (
 )
 
 from ai_brain import ask_ai, rag
-
 
 # ============================================================
 # DAILY USAGE LIMIT (IP-BASED, thread-safe)
@@ -96,14 +97,12 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
             if current >= max_limit:
                 return False, current, max_limit, "🙅‍♂️ You've reached the daily limit of 25 questions. It resets at 00:00 UTC. Please try again tomorrow."
             usage[user_key]["questions"] += 1
-
         elif limit_type == "agent_actions":
             max_limit = MAX_AGENT_ACTIONS
             current = usage[user_key].get("agent_actions", 0)
             if current >= max_limit:
                 return False, current, max_limit, f"🤖 You've reached the daily limit of {max_limit} agent actions. It resets at 00:00 UTC. Please try again tomorrow."
             usage[user_key]["agent_actions"] = current + 1
-
         else:
             max_limit = 5
             current = usage[user_key]["files"]
@@ -122,11 +121,19 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - Global General-Purpose AI Assistant & Agent",
-    version="7.11.0",
+    version="7.12.0",
+)
+
+# 🔧 FIX: CORS so future GitHub Pages frontend also works (harmless now)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
-
 openrouter_client = (
     OpenAI(base_url="https://openrouter.ai/api/v1", api_key=OPENROUTER_API_KEY)
     if OPENROUTER_API_KEY
@@ -135,7 +142,9 @@ openrouter_client = (
 
 TITLE_MODEL = FALLBACK_GROQ_MODEL or "openai/gpt-oss-20b"
 
-chat_sessions = {}
+# 🔧 FIX: bounded chat sessions (Render 512MB safe)
+MAX_CHAT_SESSIONS = 500
+chat_sessions = OrderedDict()
 pending_emails = {}
 _pending_lock = threading.Lock()
 
@@ -143,12 +152,12 @@ _ASK_AI_HAS_USER_ID = "user_id" in inspect.signature(ask_ai).parameters
 
 
 # ============================================================
-# ARTIFACT STORAGE (Downloadable files)
+# ARTIFACT STORAGE
 # ============================================================
 
 ARTIFACT_DIR = Path(tempfile.gettempdir()) / "zenthor_artifacts"
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-ARTIFACT_TTL_SECONDS = 3600  # 1 hour
+ARTIFACT_TTL_SECONDS = 3600
 _artifact_lock = threading.Lock()
 _artifacts = {}
 
@@ -183,7 +192,6 @@ def create_artifact_tool(filename: str, content_type: str, content: str, base_ur
     content = str(content or "")
     if not content.strip():
         return {"status": "error", "message": "Artifact content is empty."}
-
     if len(content) > 250_000:
         return {"status": "error", "message": "Artifact content too large (max 250k chars)."}
 
@@ -279,17 +287,21 @@ def extract_pdf_text(contents: bytes):
         return f"Unable to extract PDF text: {str(e)}"
 
 
+# 🔧 FIX: bounded session history
 def get_session_history(session_id: str):
-    if session_id not in chat_sessions:
+    if session_id in chat_sessions:
+        chat_sessions.move_to_end(session_id)
+    else:
         chat_sessions[session_id] = []
+        while len(chat_sessions) > MAX_CHAT_SESSIONS:
+            chat_sessions.popitem(last=False)
     return chat_sessions[session_id]
 
 
 def save_message(session_id: str, role: str, content: str):
-    if session_id not in chat_sessions:
-        chat_sessions[session_id] = []
-    chat_sessions[session_id].append({"role": role, "content": content})
-    chat_sessions[session_id] = chat_sessions[session_id][-40:]
+    hist = get_session_history(session_id)
+    hist.append({"role": role, "content": content})
+    chat_sessions[session_id] = hist[-40:]
 
 
 async def call_ask_ai(**kwargs):
@@ -331,10 +343,8 @@ def is_valid_email_address(email: str) -> bool:
     return bool(EMAIL_REGEX.match((email or "").strip()))
 
 
+# 🔧 FIX: only content patterns here; invalid email checked separately
 def check_email_safety(to_email: str, subject: str, body: str):
-    if not is_valid_email_address(to_email):
-        return True, "Invalid recipient email address"
-
     combined = f"{subject}\n{body}".lower()
     for pattern, reason in DANGEROUS_EMAIL_PATTERNS:
         try:
@@ -371,7 +381,6 @@ def _send_via_apps_script(to_email: str, subject: str, body: str):
         with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", errors="ignore")
             data = json.loads(raw) if raw else {}
-
         if data.get("status") == "success":
             print(f"✅ Apps Script: email sent to {to_email}")
             return {
@@ -380,7 +389,6 @@ def _send_via_apps_script(to_email: str, subject: str, body: str):
                 "provider": "apps_script",
                 "message": f"Email sent successfully to {to_email}.",
             }
-
         print(f"❌ Apps Script response: {data}")
         return {
             "status": "error",
@@ -402,10 +410,11 @@ def send_email_tool(to_email: str, subject: str, body: str):
     body = (body or "").strip()
 
     if not to_email or not subject or not body:
-        return {
-            "status": "error",
-            "message": "Missing required fields: to_email, subject, or body.",
-        }
+        return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
+
+    # 🔧 FIX: separate validation from safety
+    if not is_valid_email_address(to_email):
+        return {"status": "error", "message": "Invalid recipient email address."}
 
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
@@ -425,9 +434,7 @@ def send_email_tool(to_email: str, subject: str, body: str):
 
     print("=" * 60)
     print("📧 [DRY-RUN] EMAIL TOOL CALLED (APPS_SCRIPT_URL not set)")
-    print(f"To: {to_email}")
-    print(f"Subject: {subject}")
-    print(f"Body:\n{body}")
+    print(f"To: {to_email}\nSubject: {subject}\nBody:\n{body}")
     print("=" * 60)
     return {
         "status": "success",
@@ -441,7 +448,7 @@ def send_email_tool(to_email: str, subject: str, body: str):
 
 
 # ============================================================
-# SERVER-SIDE APPROVAL GATE
+# APPROVAL GATE
 # ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
@@ -450,10 +457,11 @@ def stage_email_proposal(session_id: str, args: dict):
     body = (args.get("body") or "").strip()
 
     if not to_email or not subject or not body:
-        return {
-            "status": "error",
-            "message": "Missing required fields: to_email, subject, or body. Ask the user for missing details.",
-        }
+        return {"status": "error", "message": "Missing required fields: to_email, subject, or body. Ask the user for missing details."}
+
+    # 🔧 FIX: separate validation
+    if not is_valid_email_address(to_email):
+        return {"status": "error", "message": f"Invalid recipient email address: {to_email}. Ask the user for a valid email."}
 
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
@@ -461,8 +469,7 @@ def stage_email_proposal(session_id: str, args: dict):
             "status": "error",
             "blocked": True,
             "message": (
-                f"Safety block: {reason}. "
-                "The email was CANCELLED and NOT staged. "
+                f"Safety block: {reason}. The email was CANCELLED and NOT staged. "
                 "Tell the user politely in their language that you cannot create or send threats, "
                 "abuse, vulgarity, or harmful content, and for safety reasons this is not possible for you."
             ),
@@ -503,9 +510,13 @@ def clear_pending_email(session_id: str):
         pending_emails.pop(session_id, None)
 
 
+# 🔧 FIX: apostrophe-safe normalization
 def _normalize_short(text: str) -> str:
-    t = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", (text or "").lower())
-    return re.sub(r"\s+", " ", t).strip()
+    raw = (text or "").lower()
+    raw = raw.replace("\u2019", "'").replace("\u2018", "'")
+    raw = raw.replace("don't", "dont").replace("can't", "cant").replace("won't", "wont")
+    raw = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", raw)
+    return re.sub(r"\s+", " ", raw).strip()
 
 
 CONFIRM_PHRASES = {
@@ -526,8 +537,8 @@ CONFIRM_PHRASES = {
 }
 
 CANCEL_PHRASES = {
-    "no", "n", "nope", "cancel", "stop", "don't", "dont", "don't send",
-    "dont send", "do not send", "cancel it", "abort", "wait", "hold on",
+    "no", "n", "nope", "cancel", "stop", "dont", "dont send",
+    "do not send", "cancel it", "abort", "wait", "hold on",
     "না", "না না", "বাতিল", "বাতিল করো", "পাঠাবে না", "পাঠাবেন না",
     "থাক", "থাক না", "দরকার নেই", "পাঠিও না", "করো না",
     "na", "na na", "nah", "batal", "batal koro", "batal kor", "thak",
@@ -535,23 +546,65 @@ CANCEL_PHRASES = {
     "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
 }
 
+# 🔧 FIX: new negative detector (Bangla + Banglish + English)
+NEGATIVE_WORDS = {
+    "no", "na", "nah", "naa", "cancel", "stop", "batal", "thak",
+    "dont", "don", "not", "never",
+    "না", "থাক", "বাতিল", "লাগবে", "দরকার", "নেই",
+}
+NEGATIVE_PHRASES = (
+    "পাঠাও না", "পাঠিও না", "পাঠিয়ে দিও না", "পাঠিয়ে দাও না",
+    "সেন্ড করো না", "সেন্ড করিও না", "করো না", "করিও না",
+    "পাঠাবে না", "পাঠাবেন না", "ইমেইল পাঠাও না",
+    "do not send", "dont send", "don t send",
+    "cancel it", "no need", "not now",
+)
+AMBIGUOUS_CONFIRM_ROOTS = (
+    "পাঠাও", "পাঠিয়ে", "সেন্ড", "করো",
+    "send", "pathao", "pathiye", "koro",
+)
+
+
+def _has_negative(n: str) -> bool:
+    tokens = set(n.split())
+    if tokens & NEGATIVE_WORDS:
+        return True
+    return any(p in n for p in NEGATIVE_PHRASES)
+
+
+def _is_ambiguous_confirmation(n: str) -> bool:
+    if n in CANCEL_PHRASES:
+        return False
+    if not _has_negative(n):
+        return False
+    return any(root in n for root in AMBIGUOUS_CONFIRM_ROOTS)
+
+
 STATUS_QUESTION_MARKERS = (
     "pathiye cho", "pathiye chho", "pathaiso", "pathaicho", "pathaise",
     "pathiyeche", "pathiye diyecho", "send korecho", "send korecho ki",
     "send hoyeche", "hoyeche ki", "have you sent", "did you send",
     "is it sent", "was it sent",
+    # 🔧 FIX: Bangla markers
+    "পাঠিয়েছ", "পাঠিয়েছেন", "পাঠানো হয়েছে", "সেন্ড করেছ",
+    "হয়েছে কি", "হয়ে গেছে কি",
 )
 
 
 def _looks_like_status_question(raw_text: str, normalized: str) -> bool:
     for marker in STATUS_QUESTION_MARKERS:
-        if marker in normalized:
+        if marker in normalized or marker in raw_text:
             return True
     if re.search(r"\b(have you|did you|was it|is it)\b.*\b(sent|send|delivered|emailed)\b", normalized):
         return True
     if re.search(r"\b(hoyeche|hoyeche ki|hoyeche kina|korecho|korecho ki|kina|keno)\b", normalized):
         if re.search(r"(patha|send|email|mail|kore)", normalized):
             return True
+    # 🔧 FIX: Bangla status
+    if "পাঠিয়েছ" in normalized or "পাঠিয়েছেন" in normalized:
+        return True
+    if "হয়েছে" in normalized and any(k in normalized for k in ("পাঠা", "সেন্ড", "ইমেইল")):
+        return True
     return False
 
 
@@ -560,13 +613,11 @@ def is_confirmation(text: str) -> bool:
     n = _normalize_short(raw)
     if not n:
         return False
-
     if _looks_like_status_question(raw, n):
         return False
 
-    n_tokens = set(n.split())
-    negative_tokens = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "don't", "naa"}
-    if n_tokens & negative_tokens:
+    # 🔧 FIX: use _has_negative (Bangla-aware)
+    if _has_negative(n):
         return False
 
     if n in CONFIRM_PHRASES:
@@ -582,9 +633,8 @@ def is_confirmation(text: str) -> bool:
         )
         for root in confirm_roots:
             if root in n:
-                if not any(bad in n_tokens for bad in ("no", "na", "nah", "cancel", "batal", "thak", "dont", "don't")):
+                if not _has_negative(n):
                     return True
-
     return False
 
 
@@ -593,29 +643,25 @@ def is_cancellation(text: str) -> bool:
     n = _normalize_short(raw)
     if not n:
         return False
-
     if _looks_like_status_question(raw, n):
         return False
-
     if n in CANCEL_PHRASES:
         return True
-
     if len(n) <= 40:
         cancel_roots = (
             "cancel", "batal", "thak", "dorkar nai", "lagbe na",
             "pathao na", "pathio na", "send koro na", "send korio na",
-            "do not send", "don't send", "dont send",
+            "do not send", "dont send",
             "বাতিল", "পাঠাও না", "পাঠাবে না", "থাক", "দরকার নেই",
         )
         for root in cancel_roots:
             if root in n:
                 return True
-
     return False
 
 
 # ============================================================
-# FRONTEND & ARTIFACT DOWNLOAD ROUTE
+# FRONTEND & ARTIFACT DOWNLOAD
 # ============================================================
 
 @app.get("/", response_class=HTMLResponse)
@@ -655,7 +701,12 @@ async def download_artifact(file_id: str):
     headers = {
         "Content-Disposition": f'inline; filename="{meta["filename"]}"',
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
     }
+    # 🔧 FIX: sandbox HTML artifacts (blocks any embedded scripts)
+    if (meta.get("media_type") or "").startswith("text/html"):
+        headers["Content-Security-Policy"] = "sandbox"
+
     return FileResponse(
         path=str(meta["path"]),
         media_type=meta["media_type"],
@@ -672,20 +723,19 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.11.0",
+        "version": "7.12.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
         "serper": bool(os.environ.get("SERPER_API_KEY", "")),
         "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
         "email_tool_configured": bool(APPS_SCRIPT_URL),
-        "email_providers": {
-            "apps_script": bool(APPS_SCRIPT_URL),
-        },
+        "email_providers": {"apps_script": bool(APPS_SCRIPT_URL)},
         "email_approval_gate": True,
         "email_safety_guard": True,
         "strict_threat_abuse_guard": True,
         "agent_tools": [
+            "get_weather",
             "web_search",
             "read_url",
             "http_fetch_json",
@@ -739,13 +789,12 @@ async def transcribe_audio(audio: UploadFile = File(...)):
 
 
 # ============================================================
-# SMART CHAT TITLE
+# TITLE GENERATION
 # ============================================================
 
 def _generate_title_sync(prompt: str) -> str:
     if not GROQ_API_KEY or not groq_client:
         return create_fallback_title(prompt)
-
     title_prompt = f"""You are naming a chat conversation.
 Create a short, natural title based ONLY on the user's first message.
 
@@ -753,14 +802,10 @@ USER MESSAGE:
 {prompt}
 
 RULES:
-- 2 to 5 words only.
-- Maximum about 40 characters.
-- Capture the main intent/topic.
-- Do not answer the user's question.
+- 2 to 5 words only. Maximum about 40 characters.
+- Capture the main intent/topic. Do not answer the question.
 - Do not use quotation marks or emojis.
-- Match the user's language when possible.
-- Output ONLY the title.
-"""
+- Match the user's language. Output ONLY the title."""
     completion = groq_client.chat.completions.create(
         model=TITLE_MODEL,
         messages=[{"role": "user", "content": title_prompt}],
@@ -813,38 +858,31 @@ def create_fallback_title(prompt):
 
 
 # ============================================================
-# VISION ANALYSIS
+# VISION
 # ============================================================
 
 def analyze_image_sync(question: str, image_bytes: bytes, mime_type: str):
     if not OPENROUTER_API_KEY or not openrouter_client:
         return None, "OPENROUTER_API_KEY missing."
-
     if len(image_bytes) > 20 * 1024 * 1024:
         return None, "Image is too large. Please upload an image smaller than 20 MB."
-
     if not VISION_MODELS:
         return None, "No vision model configured."
 
     try:
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
         image_url = f"data:{mime_type};base64,{image_base64}"
-
         user_question = (question or "").strip() or "What is shown in this image?"
         prompt = f"""You are Zenthor, a general-purpose horizontal AI assistant.
-
 Look at the uploaded image and answer the user's question directly.
 
 USER QUESTION:
 {user_question}
 
 RESPONSE STYLE:
-- Answer the exact question first.
-- Do not automatically describe the entire image.
-- Use natural sentences.
-- Match the user's language (Bangla/English/Banglish).
-- Do not invent information.
-"""
+- Answer the exact question first. Do not auto-describe the entire image.
+- Use natural sentences. Match the user's language (Bangla/English/Banglish).
+- Do not invent information."""
         errors = []
         for model_name in VISION_MODELS:
             try:
@@ -874,7 +912,6 @@ RESPONSE STYLE:
             except Exception as e:
                 errors.append(f"{model_name}: {str(e)[:100]}")
                 continue
-
         print("All vision models failed:", errors)
         return None, "Image analysis is temporarily unavailable. Please use text chat for now."
     except Exception as e:
@@ -885,18 +922,34 @@ RESPONSE STYLE:
 # MAIN CHAT API
 # ============================================================
 
+# 🔧 FIX: file size caps
+MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
 @app.post("/api/chat")
 async def chat_endpoint(
     request: Request,
     question: str = Form(""),
-    session_id: str = Form("default"),
+    session_id: str = Form(""),
+    user_id: str = Form(""),         # 🔧 FIX: optional stable user id
     grade: str = Form(""),
     subject: str = Form(""),
     file: UploadFile = File(None),
 ):
     try:
         question = (question or "").strip()
-        session_id = (session_id or "default").strip() or "default"
+
+        # 🔧 FIX: safe session_id
+        session_id = re.sub(r"[^A-Za-z0-9_-]", "", (session_id or "").strip())[:64]
+        if not session_id or session_id == "default":
+            session_id = "s_" + uuid.uuid4().hex[:12]
+
+        # 🔧 FIX: stable user_id (frontend should send persistent one; fallback = session)
+        user_id = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "").strip())[:64]
+        if not user_id:
+            user_id = session_id
+
         client_ip = get_client_ip(request)
         base_url = str(request.base_url).rstrip("/")
 
@@ -906,35 +959,26 @@ async def chat_endpoint(
 
         history = get_session_history(session_id)
 
-        # 1) PENDING EMAIL CONFIRMATION / CANCELLATION / STATUS QUESTION
+        # ========================================================
+        # 1) PENDING EMAIL FLOW (REORDERED: ambiguous → cancel → confirm → status)
+        # ========================================================
         if not has_file:
             pending = get_pending_email(session_id)
             if pending:
-                if is_confirmation(question):
-                    is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
-                    if not is_ok:
-                        return {"status": "error", "message": err_msg, "is_limit_error": True}
+                _pn = _normalize_short(question)
 
-                    result = await asyncio.to_thread(
-                        send_email_tool,
-                        pending["to_email"],
-                        pending["subject"],
-                        pending["body"],
+                # 🔧 FIX: ambiguous like "পাঠাও না" → ask clarification
+                if _is_ambiguous_confirmation(_pn):
+                    reply = (
+                        "একটু ক্লিয়ার করুন — ইমেইলটি পাঠাব, নাকি বাতিল করব?\n"
+                        "• পাঠাতে হলে লিখুন: **হ্যাঁ পাঠাও**\n"
+                        "• বাতিল করতে হলে লিখুন: **না, বাতিল**"
                     )
-                    clear_pending_email(session_id)
-
-                    if result.get("status") == "success":
-                        reply = (
-                            f"✅ {result.get('message', 'Email sent successfully.')}\n\n"
-                            f"To: {pending['to_email']}\nSubject: {pending['subject']}"
-                        )
-                    else:
-                        reply = f"❌ {result.get('message', 'Failed to send email.')}"
-
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
+                # 🔧 FIX: cancellation checked BEFORE confirmation
                 if is_cancellation(question):
                     clear_pending_email(session_id)
                     reply = (
@@ -945,7 +989,32 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-                if _looks_like_status_question(question, _normalize_short(question)):
+                if is_confirmation(question):
+                    is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
+                    if not is_ok:
+                        return {"status": "error", "message": err_msg, "is_limit_error": True}
+                    result = await asyncio.to_thread(
+                        send_email_tool,
+                        pending["to_email"],
+                        pending["subject"],
+                        pending["body"],
+                    )
+                    clear_pending_email(session_id)
+                    if result.get("status") == "success":
+                        # 🔧 FIX: clear dry-run label
+                        mode = result.get("mode", "live")
+                        icon = "⚠️ DRY-RUN (not actually sent)" if mode == "dry_run" else "✅"
+                        reply = (
+                            f"{icon} {result.get('message', 'Email processed.')}\n\n"
+                            f"To: {pending['to_email']}\nSubject: {pending['subject']}"
+                        )
+                    else:
+                        reply = f"❌ {result.get('message', 'Failed to send email.')}"
+                    save_message(session_id, "user", question)
+                    save_message(session_id, "assistant", reply)
+                    return {"status": "success", "question": question, "response": reply}
+
+                if _looks_like_status_question(question, _pn):
                     reply = (
                         "এখনো পাঠানো হয়নি। আপনার অনুমতির অপেক্ষায় আছে।\n"
                         "পাঠাতে চাইলে **'হ্যাঁ'** বা **'Pathao'** লিখুন। বাতিল করতে চাইলে **'না'** লিখুন।\n\n"
@@ -955,11 +1024,12 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-        # 2) VALIDATE FILE TYPE BEFORE QUOTA
+        # ========================================================
+        # 2) FILE TYPE VALIDATION
+        # ========================================================
         filename_lower = ""
         file_is_pdf = False
         file_is_image = False
-
         if has_file:
             filename_lower = (file.filename or "").lower()
             file_is_pdf = filename_lower.endswith(".pdf") or file.content_type == "application/pdf"
@@ -967,30 +1037,26 @@ async def chat_endpoint(
             if not file_is_pdf and not file_is_image:
                 return {"status": "error", "message": "Unsupported file type."}
 
+        # ========================================================
         # 3) QUESTION LIMIT
+        # ========================================================
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
-            return {
-                "status": "error",
-                "message": q_error,
-                "used": current_q,
-                "limit": max_q,
-                "is_limit_error": True,
-            }
+            return {"status": "error", "message": q_error, "used": current_q, "limit": max_q, "is_limit_error": True}
 
-        # 4) FILE HANDLING
+        # ========================================================
+        # 4) FILE HANDLING (with size cap)
+        # ========================================================
         if has_file:
             is_allowed_file, current_f, max_f, f_error = check_and_increment_usage(client_ip, "files")
             if not is_allowed_file:
-                return {
-                    "status": "error",
-                    "message": f_error,
-                    "used": current_f,
-                    "limit": max_f,
-                    "is_limit_error": True,
-                }
+                return {"status": "error", "message": f_error, "used": current_f, "limit": max_f, "is_limit_error": True}
 
-            file_contents = await file.read()
+            # 🔧 FIX: safe read with cap
+            limit = MAX_IMAGE_BYTES if file_is_image else MAX_PDF_BYTES
+            file_contents = await file.read(limit + 1)
+            if len(file_contents) > limit:
+                return {"status": "error", "message": f"File too large. Max {limit // (1024 * 1024)} MB."}
 
             # PDF
             if file_is_pdf:
@@ -1005,13 +1071,13 @@ async def chat_endpoint(
                             extracted_text,
                             metadata={
                                 "filename": file.filename,
-                                "user": session_id,
+                                "user": user_id,   # 🔧 FIX: stable user_id
                                 "timestamp": datetime.now().isoformat(),
                             },
                         )
                         retrieval_query = question or "summarize this document"
                         try:
-                            rag_context = rag.get_context(retrieval_query, top_k=4, user_id=session_id)
+                            rag_context = rag.get_context(retrieval_query, top_k=4, user_id=user_id)
                         except TypeError:
                             rag_context = rag.get_context(retrieval_query, top_k=4)
                     except Exception as e:
@@ -1035,10 +1101,9 @@ async def chat_endpoint(
                     chat_history=history,
                     context_text=document_context,
                     tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-                    user_id=session_id,
+                    user_id=user_id,   # 🔧 FIX
                 )
                 response = clean_ai_response(response)
-
                 save_message(session_id, "user", f"[PDF: {file.filename}] {user_question}")
                 save_message(session_id, "assistant", response)
                 return {"status": "success", "question": user_question, "response": response}
@@ -1051,14 +1116,15 @@ async def chat_endpoint(
                 )
                 if error:
                     return {"status": "error", "message": error}
-
                 save_message(session_id, "user", f"[Image: {file.filename}] {user_question}")
                 save_message(session_id, "assistant", image_response)
                 return {"status": "success", "question": user_question, "response": image_response}
 
             return {"status": "error", "message": "Unsupported file type."}
 
+        # ========================================================
         # 5) NORMAL TEXT CHAT
+        # ========================================================
         contextual_question = question
         if grade:
             contextual_question += f"\n\n[Optional user context: {grade}]"
@@ -1069,13 +1135,11 @@ async def chat_endpoint(
             user_question=contextual_question,
             chat_history=history,
             tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-            user_id=session_id,
+            user_id=user_id,   # 🔧 FIX
         )
         response = clean_ai_response(response)
-
         save_message(session_id, "user", question)
         save_message(session_id, "assistant", response)
-
         return {"status": "success", "question": question, "response": response}
 
     except Exception as e:
