@@ -1,8 +1,9 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.12) - BUG-FIXED FULL FILE
-# Fixes: ambiguous email confirm, cancel-first order,
-#        stable user_id hook, XSS-safe artifacts, file caps,
-#        dry-run label, session cap, CORS, email validation
+# ZENTHOR - MAIN.PY (v7.13)
+# Bug-fixed + Watch feature
+# Fixes: ambiguous email confirm, cancel-first order, stable user_id,
+#        XSS-safe artifacts, file caps, dry-run label, session cap, CORS
+# Added: /api/watch/run, /api/watch/list, create_watch tool handler
 # ============================================================
 
 import asyncio
@@ -46,9 +47,10 @@ from config import (
 )
 
 from ai_brain import ask_ai, rag
+from watch_manager import create_watch, run_all_watches, list_watches
 
 # ============================================================
-# DAILY USAGE LIMIT (IP-BASED, thread-safe)
+# DAILY USAGE LIMIT
 # ============================================================
 
 USAGE_FILE = "usage_stats.json"
@@ -121,10 +123,9 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - Global General-Purpose AI Assistant & Agent",
-    version="7.12.0",
+    version="7.13.0",
 )
 
-# 🔧 FIX: CORS so future GitHub Pages frontend also works (harmless now)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -142,7 +143,6 @@ openrouter_client = (
 
 TITLE_MODEL = FALLBACK_GROQ_MODEL or "openai/gpt-oss-20b"
 
-# 🔧 FIX: bounded chat sessions (Render 512MB safe)
 MAX_CHAT_SESSIONS = 500
 chat_sessions = OrderedDict()
 pending_emails = {}
@@ -287,7 +287,6 @@ def extract_pdf_text(contents: bytes):
         return f"Unable to extract PDF text: {str(e)}"
 
 
-# 🔧 FIX: bounded session history
 def get_session_history(session_id: str):
     if session_id in chat_sessions:
         chat_sessions.move_to_end(session_id)
@@ -343,7 +342,6 @@ def is_valid_email_address(email: str) -> bool:
     return bool(EMAIL_REGEX.match((email or "").strip()))
 
 
-# 🔧 FIX: only content patterns here; invalid email checked separately
 def check_email_safety(to_email: str, subject: str, body: str):
     combined = f"{subject}\n{body}".lower()
     for pattern, reason in DANGEROUS_EMAIL_PATTERNS:
@@ -356,7 +354,7 @@ def check_email_safety(to_email: str, subject: str, body: str):
 
 
 # ============================================================
-# EMAIL PROVIDER: GOOGLE APPS SCRIPT WEBHOOK
+# EMAIL PROVIDER
 # ============================================================
 
 def _send_via_apps_script(to_email: str, subject: str, body: str):
@@ -412,7 +410,6 @@ def send_email_tool(to_email: str, subject: str, body: str):
     if not to_email or not subject or not body:
         return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
 
-    # 🔧 FIX: separate validation from safety
     if not is_valid_email_address(to_email):
         return {"status": "error", "message": "Invalid recipient email address."}
 
@@ -459,7 +456,6 @@ def stage_email_proposal(session_id: str, args: dict):
     if not to_email or not subject or not body:
         return {"status": "error", "message": "Missing required fields: to_email, subject, or body. Ask the user for missing details."}
 
-    # 🔧 FIX: separate validation
     if not is_valid_email_address(to_email):
         return {"status": "error", "message": f"Invalid recipient email address: {to_email}. Ask the user for a valid email."}
 
@@ -510,7 +506,6 @@ def clear_pending_email(session_id: str):
         pending_emails.pop(session_id, None)
 
 
-# 🔧 FIX: apostrophe-safe normalization
 def _normalize_short(text: str) -> str:
     raw = (text or "").lower()
     raw = raw.replace("\u2019", "'").replace("\u2018", "'")
@@ -546,7 +541,6 @@ CANCEL_PHRASES = {
     "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
 }
 
-# 🔧 FIX: new negative detector (Bangla + Banglish + English)
 NEGATIVE_WORDS = {
     "no", "na", "nah", "naa", "cancel", "stop", "batal", "thak",
     "dont", "don", "not", "never",
@@ -585,7 +579,6 @@ STATUS_QUESTION_MARKERS = (
     "pathiyeche", "pathiye diyecho", "send korecho", "send korecho ki",
     "send hoyeche", "hoyeche ki", "have you sent", "did you send",
     "is it sent", "was it sent",
-    # 🔧 FIX: Bangla markers
     "পাঠিয়েছ", "পাঠিয়েছেন", "পাঠানো হয়েছে", "সেন্ড করেছ",
     "হয়েছে কি", "হয়ে গেছে কি",
 )
@@ -600,7 +593,6 @@ def _looks_like_status_question(raw_text: str, normalized: str) -> bool:
     if re.search(r"\b(hoyeche|hoyeche ki|hoyeche kina|korecho|korecho ki|kina|keno)\b", normalized):
         if re.search(r"(patha|send|email|mail|kore)", normalized):
             return True
-    # 🔧 FIX: Bangla status
     if "পাঠিয়েছ" in normalized or "পাঠিয়েছেন" in normalized:
         return True
     if "হয়েছে" in normalized and any(k in normalized for k in ("পাঠা", "সেন্ড", "ইমেইল")):
@@ -615,8 +607,6 @@ def is_confirmation(text: str) -> bool:
         return False
     if _looks_like_status_question(raw, n):
         return False
-
-    # 🔧 FIX: use _has_negative (Bangla-aware)
     if _has_negative(n):
         return False
 
@@ -703,7 +693,6 @@ async def download_artifact(file_id: str):
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     }
-    # 🔧 FIX: sandbox HTML artifacts (blocks any embedded scripts)
     if (meta.get("media_type") or "").startswith("text/html"):
         headers["Content-Security-Policy"] = "sandbox"
 
@@ -723,7 +712,7 @@ async def health():
     return {
         "status": "ok",
         "service": "Zenthor",
-        "version": "7.12.0",
+        "version": "7.13.0",
         "vision_models": VISION_MODELS,
         "vision_provider": "openrouter-multi-fallback",
         "voice_model": WHISPER_MODEL,
@@ -734,6 +723,7 @@ async def health():
         "email_approval_gate": True,
         "email_safety_guard": True,
         "strict_threat_abuse_guard": True,
+        "watches_enabled": bool(os.environ.get("UPSTASH_REDIS_REST_URL", "")),
         "agent_tools": [
             "get_weather",
             "web_search",
@@ -742,6 +732,7 @@ async def health():
             "run_python",
             "create_artifact_file",
             "send_email",
+            "create_watch",
         ],
         "daily_limits": {
             "questions": 25,
@@ -922,7 +913,6 @@ RESPONSE STYLE:
 # MAIN CHAT API
 # ============================================================
 
-# 🔧 FIX: file size caps
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -932,7 +922,7 @@ async def chat_endpoint(
     request: Request,
     question: str = Form(""),
     session_id: str = Form(""),
-    user_id: str = Form(""),         # 🔧 FIX: optional stable user id
+    user_id: str = Form(""),
     grade: str = Form(""),
     subject: str = Form(""),
     file: UploadFile = File(None),
@@ -940,12 +930,10 @@ async def chat_endpoint(
     try:
         question = (question or "").strip()
 
-        # 🔧 FIX: safe session_id
         session_id = re.sub(r"[^A-Za-z0-9_-]", "", (session_id or "").strip())[:64]
         if not session_id or session_id == "default":
             session_id = "s_" + uuid.uuid4().hex[:12]
 
-        # 🔧 FIX: stable user_id (frontend should send persistent one; fallback = session)
         user_id = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "").strip())[:64]
         if not user_id:
             user_id = session_id
@@ -959,15 +947,12 @@ async def chat_endpoint(
 
         history = get_session_history(session_id)
 
-        # ========================================================
-        # 1) PENDING EMAIL FLOW (REORDERED: ambiguous → cancel → confirm → status)
-        # ========================================================
+        # 1) PENDING EMAIL FLOW
         if not has_file:
             pending = get_pending_email(session_id)
             if pending:
                 _pn = _normalize_short(question)
 
-                # 🔧 FIX: ambiguous like "পাঠাও না" → ask clarification
                 if _is_ambiguous_confirmation(_pn):
                     reply = (
                         "একটু ক্লিয়ার করুন — ইমেইলটি পাঠাব, নাকি বাতিল করব?\n"
@@ -978,7 +963,6 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-                # 🔧 FIX: cancellation checked BEFORE confirmation
                 if is_cancellation(question):
                     clear_pending_email(session_id)
                     reply = (
@@ -1001,7 +985,6 @@ async def chat_endpoint(
                     )
                     clear_pending_email(session_id)
                     if result.get("status") == "success":
-                        # 🔧 FIX: clear dry-run label
                         mode = result.get("mode", "live")
                         icon = "⚠️ DRY-RUN (not actually sent)" if mode == "dry_run" else "✅"
                         reply = (
@@ -1024,9 +1007,7 @@ async def chat_endpoint(
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-        # ========================================================
         # 2) FILE TYPE VALIDATION
-        # ========================================================
         filename_lower = ""
         file_is_pdf = False
         file_is_image = False
@@ -1037,28 +1018,22 @@ async def chat_endpoint(
             if not file_is_pdf and not file_is_image:
                 return {"status": "error", "message": "Unsupported file type."}
 
-        # ========================================================
         # 3) QUESTION LIMIT
-        # ========================================================
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
             return {"status": "error", "message": q_error, "used": current_q, "limit": max_q, "is_limit_error": True}
 
-        # ========================================================
-        # 4) FILE HANDLING (with size cap)
-        # ========================================================
+        # 4) FILE HANDLING
         if has_file:
             is_allowed_file, current_f, max_f, f_error = check_and_increment_usage(client_ip, "files")
             if not is_allowed_file:
                 return {"status": "error", "message": f_error, "used": current_f, "limit": max_f, "is_limit_error": True}
 
-            # 🔧 FIX: safe read with cap
             limit = MAX_IMAGE_BYTES if file_is_image else MAX_PDF_BYTES
             file_contents = await file.read(limit + 1)
             if len(file_contents) > limit:
                 return {"status": "error", "message": f"File too large. Max {limit // (1024 * 1024)} MB."}
 
-            # PDF
             if file_is_pdf:
                 extracted_text = extract_pdf_text(file_contents)
                 if not extracted_text or extracted_text.startswith("Unable to extract"):
@@ -1071,7 +1046,7 @@ async def chat_endpoint(
                             extracted_text,
                             metadata={
                                 "filename": file.filename,
-                                "user": user_id,   # 🔧 FIX: stable user_id
+                                "user": user_id,
                                 "timestamp": datetime.now().isoformat(),
                             },
                         )
@@ -1100,15 +1075,14 @@ async def chat_endpoint(
                     user_question=user_question,
                     chat_history=history,
                     context_text=document_context,
-                    tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-                    user_id=user_id,   # 🔧 FIX
+                    tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url, user_id),
+                    user_id=user_id,
                 )
                 response = clean_ai_response(response)
                 save_message(session_id, "user", f"[PDF: {file.filename}] {user_question}")
                 save_message(session_id, "assistant", response)
                 return {"status": "success", "question": user_question, "response": response}
 
-            # IMAGE
             if file_is_image:
                 user_question = question or "What is shown in this image?"
                 image_response, error = await asyncio.to_thread(
@@ -1122,9 +1096,7 @@ async def chat_endpoint(
 
             return {"status": "error", "message": "Unsupported file type."}
 
-        # ========================================================
         # 5) NORMAL TEXT CHAT
-        # ========================================================
         contextual_question = question
         if grade:
             contextual_question += f"\n\n[Optional user context: {grade}]"
@@ -1134,8 +1106,8 @@ async def chat_endpoint(
         response = await call_ask_ai(
             user_question=contextual_question,
             chat_history=history,
-            tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-            user_id=user_id,   # 🔧 FIX
+            tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url, user_id),
+            user_id=user_id,
         )
         response = clean_ai_response(response)
         save_message(session_id, "user", question)
@@ -1150,7 +1122,7 @@ async def chat_endpoint(
 # AGENT TOOL EXECUTOR
 # ============================================================
 
-def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str = ""):
+def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str = "", user_id: str = ""):
     if tool_name == "send_email":
         return stage_email_proposal(session_id, arguments or {})
     if tool_name == "create_artifact_file":
@@ -1160,7 +1132,84 @@ def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str =
             content=arguments.get("content", ""),
             base_url=base_url,
         )
+    if tool_name == "create_watch":
+        return _handle_create_watch(arguments or {}, session_id, user_id)
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
+
+
+def _handle_create_watch(arguments: dict, session_id: str, user_id: str):
+    wtype = (arguments.get("watch_type") or "").strip().lower()
+    notify_email = (arguments.get("notify_email") or "").strip()
+    if not wtype or not notify_email:
+        return {"status": "error", "message": "watch_type and notify_email are required."}
+    params = {}
+    for k in ("city", "temp_below", "temp_above", "condition", "keyword", "query"):
+        if arguments.get(k) not in (None, ""):
+            params[k] = arguments[k]
+    watch, err = create_watch(user_id or session_id, session_id, wtype, params, notify_email)
+    if err:
+        return {"status": "error", "message": err}
+    return {
+        "status": "success",
+        "watch_id": watch["id"],
+        "message": (
+            f"Watch created. I will check every 15 minutes and email {notify_email} "
+            f"if the condition matches. Watch ID: {watch['id']}"
+        ),
+    }
+
+
+# ============================================================
+# WATCH ENDPOINTS
+# ============================================================
+
+@app.post("/api/watch/run")
+async def watch_run(request: Request):
+    auth = request.headers.get("x-zenthor-cron", "")
+    expected = os.environ.get("CRON_SECRET", "")
+    if expected and auth != expected:
+        return {"status": "error", "message": "Unauthorized"}
+
+    results = await asyncio.to_thread(run_all_watches)
+
+    notified = 0
+    for res in results:
+        if res.get("matched") and res.get("notify_email"):
+            try:
+                subject = f"Zenthor Watch Alert: {(res.get('message') or 'Alert')[:80]}"
+                body = (
+                    f"Hello,\n\nYour Zenthor watch triggered:\n\n"
+                    f"{res.get('message')}\n\nWatch ID: {res.get('watch_id')}\n"
+                    f"Sent by Zenthor."
+                )
+                await asyncio.to_thread(
+                    send_email_tool, res["notify_email"], subject, body,
+                )
+                notified += 1
+            except Exception as e:
+                print(f"Watch email error: {e}")
+
+    return {"status": "success", "ran": len(results), "notified": notified, "results": results}
+
+
+@app.get("/api/watch/list")
+async def watch_list():
+    try:
+        watches = await asyncio.to_thread(list_watches)
+        safe = [
+            {
+                "id": w.get("id"),
+                "type": w.get("type"),
+                "params": w.get("params"),
+                "enabled": w.get("enabled"),
+                "last_run": w.get("last_run"),
+                "last_result": w.get("last_result"),
+            }
+            for w in watches
+        ]
+        return {"status": "success", "watches": safe}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
 
 # ============================================================
