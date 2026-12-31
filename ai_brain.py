@@ -1,8 +1,8 @@
 # ============================================================
-# ZENTHOR - AI BRAIN (v7.15)
-# Built-in get_weather(city) Tool for Natural User Queries
+# ZENTHOR - AI BRAIN (v7.16)
+# Built-in get_weather(city) Tool + create_watch Tool
 # Tools: get_weather, web_search, read_url, http_fetch_json,
-#        run_python, create_artifact_file, send_email
+#        run_python, create_artifact_file, send_email, create_watch
 # ============================================================
 
 import ast
@@ -55,7 +55,7 @@ _available_models = None
 
 
 # ============================================================
-# AGENT TOOLS (7 Tools - now with get_weather)
+# AGENT TOOLS (8 Tools - added create_watch)
 # ============================================================
 
 TOOLS = [
@@ -164,6 +164,39 @@ TOOLS = [
                     "body": {"type": "string"},
                 },
                 "required": ["to_email", "subject", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_watch",
+            "description": (
+                "Create a background watch that runs every 15 minutes and emails the user when a condition is met. "
+                "Use when user says 'alert me', 'tell me when', 'notify me if', 'keep checking', "
+                "'খেয়াল রাখো', 'জানিও যখন', etc. "
+                "IMPORTANT: You MUST have a notify_email. If the user did NOT give an email address, "
+                "ASK them for it first (do NOT create the watch without it). "
+                "Supported types: "
+                "'weather' (needs city + at least one of temp_below / temp_above / condition), "
+                "'keyword' (needs keyword, optional query; looks for keyword in latest web results). "
+                "Examples: "
+                "'tell me if Dhaka temp drops below 20°C, email x@y.com' -> watch_type=weather, city=Dhaka, temp_below=20, notify_email=x@y.com; "
+                "'notify me when there is news about Nvidia, email x@y.com' -> watch_type=keyword, keyword=Nvidia, notify_email=x@y.com."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "watch_type": {"type": "string", "enum": ["weather", "keyword"], "description": "Type of watch to create"},
+                    "notify_email": {"type": "string", "description": "Email to notify. Ask user if missing. Required."},
+                    "city": {"type": "string", "description": "City name (for weather watch)"},
+                    "temp_below": {"type": "number", "description": "Trigger when temperature drops below this (Celsius)"},
+                    "temp_above": {"type": "number", "description": "Trigger when temperature rises above this (Celsius)"},
+                    "condition": {"type": "string", "description": "Trigger when weather condition matches (e.g. rain, clear, cloud)"},
+                    "keyword": {"type": "string", "description": "Word/phrase to look for (for keyword watch)"},
+                    "query": {"type": "string", "description": "Search query to run (defaults to keyword)"},
+                },
+                "required": ["watch_type", "notify_email"],
             },
         },
     },
@@ -353,7 +386,7 @@ def _fetch_url_bytes(url: str, accept: str, max_bytes: int = 300_000, timeout: i
 
 
 # ============================================================
-# BUILT-IN GET_WEATHER TOOL (Natural user-friendly)
+# BUILT-IN GET_WEATHER TOOL
 # ============================================================
 
 def _weather_via_wttr(city: str, days: int = 3):
@@ -400,7 +433,6 @@ def _weather_via_wttr(city: str, days: int = 3):
 
 
 def _weather_via_open_meteo(city: str, days: int = 3):
-    # 1) Geocoding
     geo_url = (
         "https://geocoding-api.open-meteo.com/v1/search?name="
         + urllib.parse.quote(city.strip())
@@ -420,7 +452,6 @@ def _weather_via_open_meteo(city: str, days: int = 3):
     except Exception as e:
         return None, f"Geocoding error: {e}"
 
-    # 2) Forecast
     fc_url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
         f"&current=temperature_2m,relative_humidity_2m,wind_speed_10m"
@@ -471,16 +502,12 @@ def run_get_weather_tool(city: str, days: int = 3) -> dict:
         days = 3
     days = max(1, min(3, days))
 
-    # Try wttr.in first (very reliable, keyless)
     res, err = _weather_via_wttr(city, days)
     if res:
         return res
-
-    # Fallback: Open-Meteo (geocoding + forecast)
     res2, err2 = _weather_via_open_meteo(city, days)
     if res2:
         return res2
-
     return {
         "status": "error",
         "message": f"Could not fetch weather for '{city}'. wttr error: {err}; open-meteo error: {err2}",
@@ -915,19 +942,13 @@ Normal users do NOT know API URLs, JSON, or Python. They ask naturally in any la
 Automatically choose the right tool without asking the user for URLs or technical details.
 
 1. get_weather(city, days=3) -> current weather + 3-day forecast.
-   Use automatically when user asks about weather/temperature/forecast in any language
-   (e.g., "ঢাকা আর দিল্লির আবহাওয়া তুলনা করো" / "Weather in New York today?").
-   NEVER ask the user for an API URL for weather.
+   Use automatically when user asks about weather/temperature/forecast in any language.
 
 2. web_search(query) -> live Google results for news/current events.
-   For repository/code/documentation questions, prefer github.com or official docs links
-   and avoid YouTube links unless the user explicitly asks for videos.
 
 3. read_url(url) -> read main text of a webpage.
 
 4. http_fetch_json(url) -> compact structured API/RSS data.
-   Use for live APIs when needed (e.g., GitHub API, exchange rates, Wikipedia API).
-   GitHub per_page is auto-capped to 5. Priority fields like full_name & stargazers_count are preserved.
 
 5. run_python(code) -> exact math/data comparison/analysis.
    Write Python in ONE SINGLE LINE using semicolons (;). No newlines or raw JSON.
@@ -937,13 +958,15 @@ Automatically choose the right tool without asking the user for URLs or technica
 
 7. send_email(to_email, subject, body) -> stage email proposal (requires user confirmation).
 
-MULTI-STEP NATURAL WORKFLOW EXAMPLE:
-User: "ঢাকা আর দিল্লির আজকের আবহাওয়া তুলনা করে CSV বানাও আর বন্ধুকে ইমেইল ড্রাফট করো, ইমেইল friend@example.com, amar nam Imran"
--> get_weather(city="Dhaka", days=3)
--> get_weather(city="Delhi", days=3)
--> create_artifact_file(...)  (CSV or HTML comparison)
--> send_email(...)            (staged draft with summary + file link)
--> Ask user in Bangla: "আমি কি এই ইমেইলটি পাঠিয়ে দেবো?"
+8. create_watch(watch_type, notify_email, ...) -> create a background watch that checks every 15 minutes and emails when triggered.
+   - watch_type='weather' -> needs city + (temp_below OR temp_above OR condition)
+   - watch_type='keyword' -> needs keyword (optional query) - searches web for the keyword
+   - IMPORTANT: notify_email is REQUIRED. If the user did NOT provide an email in this conversation,
+     ASK them for it first. NEVER invent an email. NEVER create a watch without it.
+   - Examples that SHOULD trigger create_watch:
+     * "Tell me if Dhaka temp drops below 20°C, email me at x@y.com"
+     * "Notify me when there's news about Nvidia, email x@y.com"
+     * "ঢাকার তাপমাত্রা ১৫-এর নিচে নামলে ইমেইল করো, amar email x@y.com"
 
 OUTPUT & SOURCES RULES:
 - NEVER show raw API URLs (like api.github.com or wttr.in) in final Sources.
