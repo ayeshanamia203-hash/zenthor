@@ -20,7 +20,6 @@
 
 <!-- Markdown & Highlight.js -->
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/atom-one-dark.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
 
@@ -136,6 +135,11 @@ body { display: flex; }
     font-size: 17px;
     letter-spacing: -0.02em;
 }
+/* ============================================================
+   LOGO (REPLACE LATER WITH YOUR OWN IMAGE/SVG ANYTIME)
+   To replace: put logo.png in repo and replace inner <i> with:
+   <img src="logo.png" style="width:100%;height:100%;object-fit:contain;border-radius:8px;">
+============================================================ */
 .brand-logo {
     width: 30px;
     height: 30px;
@@ -368,6 +372,7 @@ body { display: flex; }
     margin: 0 auto;
 }
 
+/* Welcome Screen */
 .welcome-screen {
     min-height: 100%;
     display: flex;
@@ -437,6 +442,7 @@ body { display: flex; }
 .suggestion-chip strong { display: block; font-weight: 600; margin-bottom: 2px; }
 .suggestion-chip span { color: var(--text-muted); font-size: 12px; }
 
+/* Messages */
 .message {
     display: flex;
     margin-bottom: 22px;
@@ -485,6 +491,7 @@ body { display: flex; }
     margin-bottom: 6px;
 }
 
+/* Code Blocks */
 .code-container {
     margin: 12px 0;
     border-radius: 10px;
@@ -536,6 +543,9 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
     font-size: 13px;
 }
 
+/* ============================================================
+   INPUT BOX (SLIM + AUTO-EXPAND UP TO LIMIT)
+============================================================ */
 .input-container-box {
     width: 100%;
     padding: 8px 16px 14px;
@@ -647,7 +657,7 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
     color: var(--text-color);
     resize: none;
     min-height: 26px;
-    max-height: 168px;
+    max-height: 168px; /* Limit: about 6-7 lines */
     padding: 6px 4px;
     font-size: 15px;
     line-height: 1.45;
@@ -696,6 +706,9 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 .send-btn:hover:not(:disabled) { transform: scale(1.06); background: #4f46e5; }
 .send-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
+/* ============================================================
+   ATTACH MENU
+============================================================ */
 .custom-attach-menu {
     display: none;
     position: absolute;
@@ -725,6 +738,9 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 .attach-item:hover { background: var(--btn-hover); }
 .attach-item i { font-size: 15px; color: var(--text-muted); }
 
+/* ============================================================
+   RESPONSIVE
+============================================================ */
 @media (max-width: 900px) {
     .sidebar {
         position: fixed;
@@ -748,6 +764,7 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
         <div class="brand-row">
+            <!-- LOGO ICON: Replace <i> with <img src="logo.png"> later if desired -->
             <div class="brand-logo"><i class="fa-solid fa-bolt"></i></div>
             <span>Zenthor</span>
         </div>
@@ -875,20 +892,9 @@ const historyList = document.getElementById("historyList");
 const micBtn = document.getElementById("micBtn");
 const attachMenu = document.getElementById("attachMenu");
 
-const TEXTAREA_MAX_HEIGHT = 168;
+const TEXTAREA_MAX_HEIGHT = 168; // ~6-7 lines limit
 
 let globalLimitLocked = localStorage.getItem("zenthor_limit_locked") === "true";
-
-/* ============================================================
-   STABLE USER ID (persistent across all chats & sessions)
-============================================================ */
-let USER_ID = localStorage.getItem("zenthor_user_id");
-if (!USER_ID) {
-    USER_ID = "u_" + (window.crypto && crypto.randomUUID
-        ? crypto.randomUUID()
-        : Date.now() + "_" + Math.random().toString(36).slice(2, 10));
-    localStorage.setItem("zenthor_user_id", USER_ID);
-}
 
 /* ============================================================
    INDEXEDDB
@@ -952,21 +958,22 @@ function deleteSessionFromDB(id) {
 }
 
 /* ============================================================
-   DEFAULT WELCOME
+   DEFAULT WELCOME + ENGLISH-FIRST SUGGESTIONS (GLOBAL)
 ============================================================ */
 const DEFAULT_WELCOME = `
 <div class="welcome-screen" id="welcomeScreen">
+    <!-- LOGO ICON: Replace <i> with <img src="logo.png"> later if desired -->
     <div class="welcome-icon"><i class="fa-solid fa-bolt"></i></div>
     <h2>Hello, I'm Zenthor</h2>
-    <p>Your autonomous AI agent. I can search live web, analyze PDFs, run Python math, create downloadable reports, send emails with your approval, and keep watch for you in the background.</p>
+    <p>Your autonomous AI agent. I can search live web, analyze PDFs, run Python math, create downloadable reports, and send emails with your approval.</p>
     <div class="suggestion-grid">
         <div class="suggestion-chip" data-prompt="What is the biggest AI news today? Cite your sources.">
             <i class="fa-solid fa-newspaper"></i>
             <div><strong>Latest AI News</strong><span>Live search with sources</span></div>
         </div>
-        <div class="suggestion-chip" data-prompt="Tell me if Dhaka temperature drops below 20°C. Email me at my@example.com">
-            <i class="fa-solid fa-bell"></i>
-            <div><strong>Set a Watch</strong><span>Email me when condition met</span></div>
+        <div class="suggestion-chip" data-prompt="Compare today's weather in New York and London and create a downloadable CSV report.">
+            <i class="fa-solid fa-cloud-sun"></i>
+            <div><strong>Weather Compare + CSV</strong><span>Live data + downloadable file</span></div>
         </div>
         <div class="suggestion-chip" data-prompt="Write an email to my friend saying I will be late tomorrow. Email: friend@example.com, my name is Imran.">
             <i class="fa-solid fa-envelope"></i>
@@ -974,7 +981,7 @@ const DEFAULT_WELCOME = `
         </div>
         <div class="suggestion-chip" data-prompt="If I invest $5,000 per month for 8 years at 10% annual return compounded monthly, what is the final amount? Use Python.">
             <i class="fa-solid fa-calculator"></i>
-            <div><strong>Exact Python Math</strong><span>Precise calculation</span></div>
+            <div><strong>Exact Python Math</strong><span>Zero-hallucination calculation</span></div>
         </div>
     </div>
 </div>
@@ -1087,7 +1094,7 @@ window.addEventListener("DOMContentLoaded", async function() {
 });
 
 /* ============================================================
-   AUTO-EXPANDING TEXTAREA
+   AUTO-EXPANDING TEXTAREA + ENTER = NEW LINE
 ============================================================ */
 function autoResizeTextarea() {
     questionInput.style.height = "auto";
@@ -1106,6 +1113,7 @@ questionInput.addEventListener("input", function() {
     autoResizeTextarea();
 });
 
+/* Enter/Return adds newline & grows box. Send via Send button or Ctrl+Enter / Cmd+Enter */
 questionInput.addEventListener("keydown", function(e) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -1542,7 +1550,6 @@ document.getElementById("chatForm").addEventListener("submit", async function(e)
     const formData = new FormData();
     formData.append("question", question);
     formData.append("session_id", messageSessionId);
-    formData.append("user_id", USER_ID);
     if (selectedFile) formData.append("file", selectedFile);
 
     const shouldGenerateTitle = allSessions[messageSessionId] && allSessions[messageSessionId].title === "New Chat";
@@ -1570,13 +1577,8 @@ document.getElementById("chatForm").addEventListener("submit", async function(e)
         const loading = document.getElementById(loadingId);
 
         if (data.status === "success") {
-            let raw = data.response || "";
-            let content = raw;
-            try {
-                content = DOMPurify.sanitize(marked.parse(raw), { ADD_ATTR: ["target"] });
-            } catch (error) {
-                content = escapeHTML(raw).replace(/\n/g, "<br>");
-            }
+            let content = data.response || "";
+            try { content = marked.parse(content); } catch (error) { content = escapeHTML(data.response).replace(/\n/g, "<br>"); }
             if (loading) {
                 const bubble = loading.querySelector(".bubble");
                 bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${content}</div>`;
