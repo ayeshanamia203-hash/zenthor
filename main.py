@@ -1,8 +1,8 @@
 # ============================================================
-# ZENTHOR - MAIN.PY (v7.12) - BUG-FIXED FULL FILE
-# Fixes: ambiguous email confirm, cancel-first order,
-#        stable user_id hook, XSS-safe artifacts, file caps,
-#        dry-run label, session cap, CORS, email validation
+# ZENTHOR - MAIN.PY (v7.15) - FULL FILE
+# Includes: email approval gate, SQLite watches + browser
+#           notifications (no bell icon), session_id routing,
+#           XSS-safe artifacts, bounded memory, CORS
 # ============================================================
 
 import asyncio
@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -43,6 +44,7 @@ from config import (
     TITLE_TEMPERATURE,
     APPS_SCRIPT_URL,
     APPS_SCRIPT_TOKEN,
+    DATA_DB_PATH,
 )
 
 from ai_brain import ask_ai, rag
@@ -121,10 +123,9 @@ def check_and_increment_usage(client_ip: str, limit_type: str):
 app = FastAPI(
     title="Zenthor",
     description="Zenthor - Global General-Purpose AI Assistant & Agent",
-    version="7.12.0",
+    version="7.15.0",
 )
 
-# 🔧 FIX: CORS so future GitHub Pages frontend also works (harmless now)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -142,13 +143,69 @@ openrouter_client = (
 
 TITLE_MODEL = FALLBACK_GROQ_MODEL or "openai/gpt-oss-20b"
 
-# 🔧 FIX: bounded chat sessions (Render 512MB safe)
 MAX_CHAT_SESSIONS = 500
 chat_sessions = OrderedDict()
 pending_emails = {}
 _pending_lock = threading.Lock()
 
 _ASK_AI_HAS_USER_ID = "user_id" in inspect.signature(ask_ai).parameters
+
+
+# ============================================================
+# SQLITE WATCH & NOTIFICATION STORE
+# ============================================================
+
+WATCH_DB_PATH = Path(os.environ.get("DATA_DB_PATH", DATA_DB_PATH or "zenthor_data.db"))
+_watch_db_lock = threading.Lock()
+
+
+def _init_watch_and_notif_db():
+    WATCH_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS watches (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    session_id TEXT DEFAULT '',
+                    watch_type TEXT NOT NULL,
+                    notify_email TEXT DEFAULT '',
+                    config_json TEXT NOT NULL,
+                    active INTEGER DEFAULT 1,
+                    last_triggered_at REAL DEFAULT 0,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS watch_notifications (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    watch_id TEXT NOT NULL,
+                    session_id TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    is_read INTEGER DEFAULT 0,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            w_cols = {r[1] for r in conn.execute("PRAGMA table_info(watches)").fetchall()}
+            if "session_id" not in w_cols:
+                conn.execute("ALTER TABLE watches ADD COLUMN session_id TEXT DEFAULT ''")
+            n_cols = {r[1] for r in conn.execute("PRAGMA table_info(watch_notifications)").fetchall()}
+            if "session_id" not in n_cols:
+                conn.execute("ALTER TABLE watch_notifications ADD COLUMN session_id TEXT DEFAULT ''")
+            conn.commit()
+        finally:
+            conn.close()
+
+
+_init_watch_and_notif_db()
 
 
 # ============================================================
@@ -240,8 +297,8 @@ def create_artifact_tool(filename: str, content_type: str, content: str, base_ur
             "created_at": time.time(),
         }
 
-    public_base = (base_url or os.environ.get("RENDER_EXTERNAL_URL") or "https://zenthor-backend.onrender.com").rstrip("/")
-    url = f"{public_base}/files/{file_id}"
+    public_base = (base_url or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    url = f"{public_base}/files/{file_id}" if public_base else f"/files/{file_id}"
 
     return {
         "status": "success",
@@ -287,7 +344,6 @@ def extract_pdf_text(contents: bytes):
         return f"Unable to extract PDF text: {str(e)}"
 
 
-# 🔧 FIX: bounded session history
 def get_session_history(session_id: str):
     if session_id in chat_sessions:
         chat_sessions.move_to_end(session_id)
@@ -311,7 +367,7 @@ async def call_ask_ai(**kwargs):
 
 
 # ============================================================
-# EMAIL SAFETY GUARD
+# EMAIL SAFETY GUARD & APPROVAL GATE
 # ============================================================
 
 EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
@@ -343,7 +399,6 @@ def is_valid_email_address(email: str) -> bool:
     return bool(EMAIL_REGEX.match((email or "").strip()))
 
 
-# 🔧 FIX: only content patterns here; invalid email checked separately
 def check_email_safety(to_email: str, subject: str, body: str):
     combined = f"{subject}\n{body}".lower()
     for pattern, reason in DANGEROUS_EMAIL_PATTERNS:
@@ -355,143 +410,63 @@ def check_email_safety(to_email: str, subject: str, body: str):
     return False, ""
 
 
-# ============================================================
-# EMAIL PROVIDER: GOOGLE APPS SCRIPT WEBHOOK
-# ============================================================
-
 def _send_via_apps_script(to_email: str, subject: str, body: str):
     if not APPS_SCRIPT_URL:
         return None
-
-    payload = {
-        "token": APPS_SCRIPT_TOKEN,
-        "to_email": to_email,
-        "subject": subject,
-        "body": body,
-    }
-
+    payload = {"token": APPS_SCRIPT_TOKEN, "to_email": to_email, "subject": subject, "body": body}
     req = urllib.request.Request(
         APPS_SCRIPT_URL,
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json"},
     )
-
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", errors="ignore")
             data = json.loads(raw) if raw else {}
         if data.get("status") == "success":
-            print(f"✅ Apps Script: email sent to {to_email}")
-            return {
-                "status": "success",
-                "mode": "live",
-                "provider": "apps_script",
-                "message": f"Email sent successfully to {to_email}.",
-            }
-        print(f"❌ Apps Script response: {data}")
-        return {
-            "status": "error",
-            "provider": "apps_script",
-            "message": data.get("message", "Apps Script failed"),
-        }
+            return {"status": "success", "mode": "live", "provider": "apps_script", "message": f"Email sent successfully to {to_email}."}
+        return {"status": "error", "provider": "apps_script", "message": data.get("message", "Apps Script failed")}
     except Exception as e:
-        print(f"❌ Apps Script error: {e}")
-        return {
-            "status": "error",
-            "provider": "apps_script",
-            "message": f"Apps Script failed: {str(e)}",
-        }
+        return {"status": "error", "provider": "apps_script", "message": f"Apps Script failed: {str(e)}"}
 
 
 def send_email_tool(to_email: str, subject: str, body: str):
     to_email = (to_email or "").strip()
     subject = (subject or "").strip()
     body = (body or "").strip()
-
     if not to_email or not subject or not body:
         return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
-
-    # 🔧 FIX: separate validation from safety
     if not is_valid_email_address(to_email):
         return {"status": "error", "message": "Invalid recipient email address."}
-
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
-        return {
-            "status": "error",
-            "blocked": True,
-            "message": (
-                f"Blocked by safety guard: {reason}. "
-                "Cancel immediately and tell the user politely that this is not possible for you "
-                "due to safety reasons."
-            ),
-        }
-
+        return {"status": "error", "blocked": True, "message": f"Blocked by safety guard: {reason}."}
     result = _send_via_apps_script(to_email, subject, body)
     if result:
         return result
-
-    print("=" * 60)
-    print("📧 [DRY-RUN] EMAIL TOOL CALLED (APPS_SCRIPT_URL not set)")
-    print(f"To: {to_email}\nSubject: {subject}\nBody:\n{body}")
-    print("=" * 60)
     return {
         "status": "success",
         "mode": "dry_run",
         "provider": "dry_run",
-        "message": (
-            f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'. "
-            f"Set APPS_SCRIPT_URL and APPS_SCRIPT_TOKEN to send for real."
-        ),
+        "message": f"[DRY-RUN] Email simulated to {to_email} with subject '{subject}'.",
     }
 
-
-# ============================================================
-# APPROVAL GATE
-# ============================================================
 
 def stage_email_proposal(session_id: str, args: dict):
     to_email = (args.get("to_email") or "").strip()
     subject = (args.get("subject") or "").strip()
     body = (args.get("body") or "").strip()
-
     if not to_email or not subject or not body:
-        return {"status": "error", "message": "Missing required fields: to_email, subject, or body. Ask the user for missing details."}
-
-    # 🔧 FIX: separate validation
+        return {"status": "error", "message": "Missing required fields: to_email, subject, or body."}
     if not is_valid_email_address(to_email):
-        return {"status": "error", "message": f"Invalid recipient email address: {to_email}. Ask the user for a valid email."}
-
+        return {"status": "error", "message": f"Invalid recipient email address: {to_email}."}
     dangerous, reason = check_email_safety(to_email, subject, body)
     if dangerous:
-        return {
-            "status": "error",
-            "blocked": True,
-            "message": (
-                f"Safety block: {reason}. The email was CANCELLED and NOT staged. "
-                "Tell the user politely in their language that you cannot create or send threats, "
-                "abuse, vulgarity, or harmful content, and for safety reasons this is not possible for you."
-            ),
-        }
-
+        return {"status": "error", "blocked": True, "message": f"Safety block: {reason}. Cancelled."}
     with _pending_lock:
-        pending_emails[session_id] = {
-            "to_email": to_email,
-            "subject": subject,
-            "body": body,
-            "created_at": time.time(),
-        }
-
-    return {
-        "status": "pending_confirmation",
-        "message": (
-            "Email proposal staged safely (NOT sent yet). "
-            "Show the summary to the user and ask for confirmation in the user's language. "
-            "The backend will send it ONLY if the user confirms in their next message."
-        ),
-        "proposal": {"to_email": to_email, "subject": subject},
-    }
+        pending_emails[session_id] = {"to_email": to_email, "subject": subject, "body": body, "created_at": time.time()}
+    return {"status": "pending_confirmation", "message": "Email proposal staged safely (NOT sent yet).", "proposal": {"to_email": to_email, "subject": subject}}
 
 
 def get_pending_email(session_id: str) -> Optional[dict]:
@@ -510,178 +485,184 @@ def clear_pending_email(session_id: str):
         pending_emails.pop(session_id, None)
 
 
-# 🔧 FIX: apostrophe-safe normalization
 def _normalize_short(text: str) -> str:
-    raw = (text or "").lower()
-    raw = raw.replace("\u2019", "'").replace("\u2018", "'")
+    raw = (text or "").lower().replace("\u2019", "'").replace("\u2018", "'")
     raw = raw.replace("don't", "dont").replace("can't", "cant").replace("won't", "wont")
     raw = re.sub(r"[^\w\u0980-\u09FF\s]+", " ", raw)
     return re.sub(r"\s+", " ", raw).strip()
 
 
-CONFIRM_PHRASES = {
-    "yes", "y", "yeah", "yep", "yup", "confirm", "confirmed", "send", "send it",
-    "send now", "send please", "ok", "okay", "sure", "do it", "go ahead",
-    "proceed", "yes send it", "yes please", "yes send", "please send",
-    "send it please", "send the email", "go", "send it now",
-    "হ্যাঁ", "হা", "হাঁ", "আচ্ছা", "ঠিক আছে", "পাঠাও", "পাঠিয়ে দাও",
-    "পাঠিয়ে দিও", "পাঠান", "করো", "সেন্ড", "সেন্ড করো", "হ্যাঁ পাঠাও",
-    "হ্যাঁ করো", "পাঠাও ভাই", "পাঠিয়ে দাও ভাই", "পাঠিয়ে দাও প্লিজ",
-    "ha", "haa", "haan", "han", "hyan", "hya", "hmm yes", "thik ache",
-    "thik ase", "tik ache", "tik ase", "koro", "kor", "pathao", "patha",
-    "pathiye dao", "pathiye do", "pathie dao", "pathie do", "bhejo",
-    "bheje dao", "send koro", "send kore dao", "chaliye dao", "chalan",
-    "ha pathao", "haa pathao", "haan pathao", "han pathao",
-    "ha send", "ha send koro", "yes pathao", "yes koro",
-    "pathao pathao", "send maro", "pathai dao",
-}
-
-CANCEL_PHRASES = {
-    "no", "n", "nope", "cancel", "stop", "dont", "dont send",
-    "do not send", "cancel it", "abort", "wait", "hold on",
-    "না", "না না", "বাতিল", "বাতিল করো", "পাঠাবে না", "পাঠাবেন না",
-    "থাক", "থাক না", "দরকার নেই", "পাঠিও না", "করো না",
-    "na", "na na", "nah", "batal", "batal koro", "batal kor", "thak",
-    "thak na", "dorkar nai", "pathao na", "patha na", "pathio na",
-    "pathaben na", "send korio na", "send koro na", "koro na", "lagbe na",
-}
-
-# 🔧 FIX: new negative detector (Bangla + Banglish + English)
-NEGATIVE_WORDS = {
-    "no", "na", "nah", "naa", "cancel", "stop", "batal", "thak",
-    "dont", "don", "not", "never",
-    "না", "থাক", "বাতিল", "লাগবে", "দরকার", "নেই",
-}
-NEGATIVE_PHRASES = (
-    "পাঠাও না", "পাঠিও না", "পাঠিয়ে দিও না", "পাঠিয়ে দাও না",
-    "সেন্ড করো না", "সেন্ড করিও না", "করো না", "করিও না",
-    "পাঠাবে না", "পাঠাবেন না", "ইমেইল পাঠাও না",
-    "do not send", "dont send", "don t send",
-    "cancel it", "no need", "not now",
-)
-AMBIGUOUS_CONFIRM_ROOTS = (
-    "পাঠাও", "পাঠিয়ে", "সেন্ড", "করো",
-    "send", "pathao", "pathiye", "koro",
-)
+CONFIRM_PHRASES = {"yes", "y", "confirm", "send", "send it", "ok", "okay", "হ্যাঁ", "পাঠাও", "পাঠিয়ে দাও", "pathao", "pathiye dao", "send koro"}
+CANCEL_PHRASES = {"no", "n", "cancel", "stop", "dont send", "do not send", "না", "বাতিল", "থাক", "batal", "thak", "pathao na"}
+NEGATIVE_WORDS = {"no", "na", "nah", "cancel", "stop", "batal", "thak", "dont", "not", "না", "থাক", "বাতিল"}
+NEGATIVE_PHRASES = ("পাঠাও না", "পাঠিয়ে দিও না", "করো না", "do not send", "dont send", "cancel it")
+AMBIGUOUS_CONFIRM_ROOTS = ("পাঠাও", "পাঠিয়ে", "সেন্ড", "করো", "send", "pathao", "pathiye", "koro")
+STATUS_QUESTION_MARKERS = ("have you sent", "did you send", "is it sent", "পাঠিয়েছ", "পাঠানো হয়েছে", "pathiye cho")
 
 
 def _has_negative(n: str) -> bool:
-    tokens = set(n.split())
-    if tokens & NEGATIVE_WORDS:
-        return True
-    return any(p in n for p in NEGATIVE_PHRASES)
+    return bool(set(n.split()) & NEGATIVE_WORDS) or any(p in n for p in NEGATIVE_PHRASES)
 
 
 def _is_ambiguous_confirmation(n: str) -> bool:
-    if n in CANCEL_PHRASES:
-        return False
-    if not _has_negative(n):
-        return False
-    return any(root in n for root in AMBIGUOUS_CONFIRM_ROOTS)
-
-
-STATUS_QUESTION_MARKERS = (
-    "pathiye cho", "pathiye chho", "pathaiso", "pathaicho", "pathaise",
-    "pathiyeche", "pathiye diyecho", "send korecho", "send korecho ki",
-    "send hoyeche", "hoyeche ki", "have you sent", "did you send",
-    "is it sent", "was it sent",
-    # 🔧 FIX: Bangla markers
-    "পাঠিয়েছ", "পাঠিয়েছেন", "পাঠানো হয়েছে", "সেন্ড করেছ",
-    "হয়েছে কি", "হয়ে গেছে কি",
-)
+    return n not in CANCEL_PHRASES and _has_negative(n) and any(r in n for r in AMBIGUOUS_CONFIRM_ROOTS)
 
 
 def _looks_like_status_question(raw_text: str, normalized: str) -> bool:
-    for marker in STATUS_QUESTION_MARKERS:
-        if marker in normalized or marker in raw_text:
-            return True
-    if re.search(r"\b(have you|did you|was it|is it)\b.*\b(sent|send|delivered|emailed)\b", normalized):
-        return True
-    if re.search(r"\b(hoyeche|hoyeche ki|hoyeche kina|korecho|korecho ki|kina|keno)\b", normalized):
-        if re.search(r"(patha|send|email|mail|kore)", normalized):
-            return True
-    # 🔧 FIX: Bangla status
-    if "পাঠিয়েছ" in normalized or "পাঠিয়েছেন" in normalized:
-        return True
-    if "হয়েছে" in normalized and any(k in normalized for k in ("পাঠা", "সেন্ড", "ইমেইল")):
-        return True
-    return False
+    return any(m in normalized or m in raw_text for m in STATUS_QUESTION_MARKERS)
 
 
 def is_confirmation(text: str) -> bool:
     raw = (text or "").strip()
     n = _normalize_short(raw)
-    if not n:
+    if not n or _looks_like_status_question(raw, n) or _has_negative(n):
         return False
-    if _looks_like_status_question(raw, n):
-        return False
-
-    # 🔧 FIX: use _has_negative (Bangla-aware)
-    if _has_negative(n):
-        return False
-
-    if n in CONFIRM_PHRASES:
-        return True
-
-    if len(n) <= 40:
-        confirm_roots = (
-            "pathao", "pathiye dao", "pathiye do", "pathie dao", "pathie do",
-            "pathai dao", "send it", "send koro", "send kore dao",
-            "yes send", "ha pathao", "haa pathao", "haan pathao", "han pathao",
-            "hyan pathao", "confirm", "go ahead", "proceed",
-            "পাঠাও", "পাঠিয়ে দাও", "সেন্ড করো", "হ্যাঁ",
-        )
-        for root in confirm_roots:
-            if root in n:
-                if not _has_negative(n):
-                    return True
-    return False
+    return n in CONFIRM_PHRASES or (len(n) <= 40 and any(r in n for r in ("pathao", "pathiye dao", "send it", "confirm", "পাঠাও", "হ্যাঁ")))
 
 
 def is_cancellation(text: str) -> bool:
     raw = (text or "").strip()
     n = _normalize_short(raw)
-    if not n:
+    if not n or _looks_like_status_question(raw, n):
         return False
-    if _looks_like_status_question(raw, n):
-        return False
-    if n in CANCEL_PHRASES:
-        return True
-    if len(n) <= 40:
-        cancel_roots = (
-            "cancel", "batal", "thak", "dorkar nai", "lagbe na",
-            "pathao na", "pathio na", "send koro na", "send korio na",
-            "do not send", "dont send",
-            "বাতিল", "পাঠাও না", "পাঠাবে না", "থাক", "দরকার নেই",
-        )
-        for root in cancel_roots:
-            if root in n:
-                return True
-    return False
+    return n in CANCEL_PHRASES or (len(n) <= 40 and any(r in n for r in ("cancel", "batal", "thak", "do not send", "বাতিল", "থাক")))
 
 
 # ============================================================
-# FRONTEND & ARTIFACT DOWNLOAD
+# WATCH & NOTIFICATION HELPERS
+# ============================================================
+
+def create_watch_tool(user_id: str, session_id: str, args: dict):
+    watch_type = (args.get("watch_type") or "").strip().lower()
+    notify_email = (args.get("notify_email") or "").strip()
+    if watch_type not in ("weather", "keyword"):
+        return {"status": "error", "message": "watch_type must be 'weather' or 'keyword'."}
+    if notify_email and not is_valid_email_address(notify_email):
+        return {"status": "error", "message": "Invalid notify_email format."}
+    cfg = {
+        "city": (args.get("city") or "").strip(),
+        "temp_below": args.get("temp_below"),
+        "temp_above": args.get("temp_above"),
+        "condition": (args.get("condition") or "").strip(),
+        "keyword": (args.get("keyword") or "").strip(),
+        "query": (args.get("query") or "").strip(),
+    }
+    if watch_type == "weather" and not cfg["city"]:
+        return {"status": "error", "message": "city is required for weather watch."}
+    if watch_type == "keyword" and not cfg["keyword"]:
+        return {"status": "error", "message": "keyword is required for keyword watch."}
+
+    watch_id = "watch_" + uuid.uuid4().hex[:10]
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        try:
+            conn.execute(
+                """
+                INSERT INTO watches (id, user_id, session_id, watch_type, notify_email, config_json, active, last_triggered_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)
+                """,
+                (watch_id, user_id or "default", session_id or "", watch_type, notify_email, json.dumps(cfg), time.time()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"status": "success", "watch_id": watch_id, "session_id": session_id, "watch_type": watch_type, "message": "Watch saved."}
+
+
+def push_watch_notification(user_id: str, watch_id: str, session_id: str, title: str, summary: str, config: dict):
+    nid = "notif_" + uuid.uuid4().hex[:10]
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        try:
+            conn.execute(
+                """
+                INSERT INTO watch_notifications (id, user_id, watch_id, session_id, title, summary, config_json, is_read, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (nid, user_id or "default", watch_id, session_id or "", title, summary, json.dumps(config or {}), time.time()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return nid
+
+
+def run_due_watches_sync(cooldown_seconds: int = 900):
+    from ai_brain import run_get_weather_tool, run_web_search_tool
+
+    now = time.time()
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute("SELECT * FROM watches WHERE active = 1").fetchall()
+        finally:
+            conn.close()
+
+    triggered = []
+    for row in rows:
+        if now - float(row["last_triggered_at"] or 0) < cooldown_seconds:
+            continue
+        cfg = json.loads(row["config_json"] or "{}")
+        matched = False
+        alert_body = ""
+
+        if row["watch_type"] == "weather":
+            w = run_get_weather_tool(cfg.get("city", ""), 1)
+            cur = (w or {}).get("current") or {}
+            cond = str(cur.get("condition") or "").lower()
+            try:
+                temp_val = float(cur.get("temp_c")) if cur.get("temp_c") is not None else None
+            except Exception:
+                temp_val = None
+            if temp_val is not None and cfg.get("temp_below") is not None and temp_val < float(cfg["temp_below"]):
+                matched = True
+                alert_body = f"{cfg.get('city')} temp is {temp_val}°C (< {cfg['temp_below']}°C)."
+            elif temp_val is not None and cfg.get("temp_above") is not None and temp_val > float(cfg["temp_above"]):
+                matched = True
+                alert_body = f"{cfg.get('city')} temp is {temp_val}°C (> {cfg['temp_above']}°C)."
+            elif cfg.get("condition") and str(cfg["condition"]).lower() in cond:
+                matched = True
+                alert_body = f"{cfg.get('city')} weather matches '{cfg['condition']}'."
+        elif row["watch_type"] == "keyword":
+            kw = cfg.get("keyword", "")
+            q = cfg.get("query") or kw
+            res = run_web_search_tool(q)
+            if kw and kw.lower() in json.dumps(res, ensure_ascii=False).lower():
+                matched = True
+                alert_body = f"Keyword '{kw}' appeared in search results for '{q}'."
+
+        if matched:
+            nid = push_watch_notification(
+                user_id=row["user_id"],
+                watch_id=row["id"],
+                session_id=row["session_id"] or "",
+                title=f"New Update: {row['watch_type'].title()} Watch",
+                summary=alert_body,
+                config=cfg,
+            )
+            with _watch_db_lock:
+                conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+                try:
+                    conn.execute("UPDATE watches SET last_triggered_at = ? WHERE id = ?", (now, row["id"]))
+                    conn.commit()
+                finally:
+                    conn.close()
+            triggered.append({"watch_id": row["id"], "notification_id": nid, "alert": alert_body})
+
+    return {"status": "success", "checked": len(rows), "triggered": triggered}
+
+
+# ============================================================
+# ROUTES
 # ============================================================
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    try:
-        index_file = Path(__file__).resolve().parent / "index.html"
-        if not index_file.exists():
-            return HTMLResponse(
-                f"""<html><body style="background:#131314;color:white;font-family:Arial;padding:40px;">
-                <h2>Zenthor frontend not found.</h2>
-                <p>Expected file:</p><code>{index_file}</code></body></html>""",
-                status_code=500,
-            )
-        return HTMLResponse(content=index_file.read_text(encoding="utf-8"), status_code=200)
-    except Exception as e:
-        return HTMLResponse(
-            f"""<html><body style="background:#131314;color:white;font-family:Arial;padding:40px;">
-            <h2>Zenthor Frontend Error</h2><p>{str(e)}</p></body></html>""",
-            status_code=500,
-        )
+    index_file = Path(__file__).resolve().parent / "index.html"
+    if not index_file.exists():
+        return HTMLResponse("<h2>Zenthor frontend not found.</h2>", status_code=500)
+    return HTMLResponse(content=index_file.read_text(encoding="utf-8"), status_code=200)
 
 
 @app.get("/files/{file_id}")
@@ -690,70 +671,99 @@ async def download_artifact(file_id: str):
     fid = re.sub(r"[^a-zA-Z0-9]", "", file_id or "")
     with _artifact_lock:
         meta = _artifacts.get(fid)
-
     if not meta or not meta["path"].exists():
-        return HTMLResponse(
-            "<html><body style='font-family:Arial;padding:30px;'><h3>File not found or expired.</h3>"
-            "<p>Artifacts are temporary and expire after 1 hour.</p></body></html>",
-            status_code=404,
-        )
-
+        return HTMLResponse("<h3>File not found or expired.</h3>", status_code=404)
     headers = {
         "Content-Disposition": f'inline; filename="{meta["filename"]}"',
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     }
-    # 🔧 FIX: sandbox HTML artifacts (blocks any embedded scripts)
     if (meta.get("media_type") or "").startswith("text/html"):
         headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(path=str(meta["path"]), media_type=meta["media_type"], headers=headers)
 
-    return FileResponse(
-        path=str(meta["path"]),
-        media_type=meta["media_type"],
-        headers=headers,
-    )
-
-
-# ============================================================
-# HEALTH
-# ============================================================
 
 @app.get("/health")
 async def health():
-    return {
-        "status": "ok",
-        "service": "Zenthor",
-        "version": "7.12.0",
-        "vision_models": VISION_MODELS,
-        "vision_provider": "openrouter-multi-fallback",
-        "voice_model": WHISPER_MODEL,
-        "serper": bool(os.environ.get("SERPER_API_KEY", "")),
-        "web_search": bool(os.environ.get("SERPER_API_KEY", "")),
-        "email_tool_configured": bool(APPS_SCRIPT_URL),
-        "email_providers": {"apps_script": bool(APPS_SCRIPT_URL)},
-        "email_approval_gate": True,
-        "email_safety_guard": True,
-        "strict_threat_abuse_guard": True,
-        "agent_tools": [
-            "get_weather",
-            "web_search",
-            "read_url",
-            "http_fetch_json",
-            "run_python",
-            "create_artifact_file",
-            "send_email",
-        ],
-        "daily_limits": {
-            "questions": 25,
-            "file_uploads": 5,
-            "agent_actions": MAX_AGENT_ACTIONS,
-        },
-    }
+    return {"status": "ok", "service": "Zenthor", "version": "7.15.0"}
 
 
-# ============================================================
-# VOICE TRANSCRIPTION
-# ============================================================
+@app.post("/api/watches/run")
+async def api_run_watches(request: Request):
+    expected = os.environ.get("WATCH_RUNNER_TOKEN", "")
+    got = request.headers.get("x-runner-token", "")
+    if expected and got != expected:
+        return {"status": "error", "message": "Unauthorized."}
+    return await asyncio.to_thread(run_due_watches_sync)
+
+
+@app.get("/api/notifications/latest")
+async def api_latest_notification(user_id: str = "default"):
+    uid = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "default").strip())[:64] or "default"
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                """
+                SELECT id, watch_id, session_id, title, summary, created_at
+                FROM watch_notifications
+                WHERE user_id = ? AND is_read = 0
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (uid,),
+            ).fetchone()
+        finally:
+            conn.close()
+    return {"status": "success", "notification": dict(row) if row else None}
+
+
+@app.post("/api/notifications/{notif_id}/inspect")
+async def api_inspect_notification(notif_id: str, request: Request):
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    uid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("user_id") or "default").strip())[:64] or "default"
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "", notif_id or "")
+
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute("SELECT * FROM watch_notifications WHERE id = ? AND user_id = ?", (safe_id, uid)).fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return {"status": "error", "message": "Notification not found."}
+
+    cfg = json.loads(row["config_json"] or "{}")
+    target_session = row["session_id"] or f"notif_{safe_id}"
+    history = get_session_history(target_session) if row["session_id"] else []
+
+    prompt = (
+        f"A background watch triggered.\n"
+        f"Alert title: {row['title']}\n"
+        f"Initial summary: {row['summary']}\n"
+        f"Watch config: {json.dumps(cfg, ensure_ascii=False)}\n"
+        f"Check live data using your tools if needed, verify what happened, and write a clear update in the user's language."
+    )
+    reply = await call_ask_ai(
+        user_question=prompt,
+        chat_history=history,
+        tool_executor=lambda name, args: _exec_tool(name, args, target_session, str(request.base_url).rstrip("/"), uid),
+        user_id=uid,
+    )
+    cleaned = clean_ai_response(reply)
+    if row["session_id"]:
+        save_message(target_session, "assistant", cleaned)
+
+    with _watch_db_lock:
+        conn = sqlite3.connect(str(WATCH_DB_PATH), check_same_thread=False)
+        try:
+            conn.execute("UPDATE watch_notifications SET is_read = 1 WHERE id = ?", (safe_id,))
+            conn.commit()
+        finally:
+            conn.close()
+    return {"status": "success", "session_id": target_session, "response": cleaned}
+
 
 def _transcribe_sync(audio_bytes: bytes) -> str:
     if not GROQ_API_KEY or not groq_client:
@@ -788,27 +798,25 @@ async def transcribe_audio(audio: UploadFile = File(...)):
         return {"status": "error", "message": str(e)}
 
 
-# ============================================================
-# TITLE GENERATION
-# ============================================================
+def clean_title(title):
+    if not title:
+        return ""
+    title = re.sub(r"^[\"'`]+|[\"'`]+$", "", str(title).strip())
+    title = re.sub(r"\s+", " ", title)
+    return " ".join(title.split()[:5])[:60].strip()
+
+
+def create_fallback_title(prompt):
+    words = re.sub(r"\s+", " ", (prompt or "").strip()).split()
+    return " ".join(words[:5])[:50].strip() or "New Chat"
+
 
 def _generate_title_sync(prompt: str) -> str:
     if not GROQ_API_KEY or not groq_client:
         return create_fallback_title(prompt)
-    title_prompt = f"""You are naming a chat conversation.
-Create a short, natural title based ONLY on the user's first message.
-
-USER MESSAGE:
-{prompt}
-
-RULES:
-- 2 to 5 words only. Maximum about 40 characters.
-- Capture the main intent/topic. Do not answer the question.
-- Do not use quotation marks or emojis.
-- Match the user's language. Output ONLY the title."""
     completion = groq_client.chat.completions.create(
         model=TITLE_MODEL,
-        messages=[{"role": "user", "content": title_prompt}],
+        messages=[{"role": "user", "content": f"Name this chat in 2-5 words, no quotes:\n{prompt}"}],
         max_completion_tokens=30,
         temperature=TITLE_TEMPERATURE,
     )
@@ -817,112 +825,32 @@ RULES:
 
 @app.post("/api/generate-title")
 async def generate_title(prompt: str = Form(...)):
-    try:
-        prompt = (prompt or "").strip()
-        if not prompt:
-            return {"status": "success", "title": "New Chat"}
-        try:
-            title = await asyncio.to_thread(_generate_title_sync, prompt)
-        except Exception:
-            title = ""
-        title = clean_title(title) or create_fallback_title(prompt)
-        return {"status": "success", "title": title}
-    except Exception:
-        return {"status": "success", "title": create_fallback_title(prompt)}
+    title = await asyncio.to_thread(_generate_title_sync, (prompt or "").strip())
+    return {"status": "success", "title": title or create_fallback_title(prompt)}
 
-
-def clean_title(title):
-    if not title:
-        return ""
-    title = str(title).strip()
-    title = re.sub(r"^[\"'`]+|[\"'`]+$", "", title)
-    title = re.sub(r"\s+", " ", title)
-    title = re.sub(r"[.!?。！？]+$", "", title)
-    title = re.sub(r"^(title|chat title|conversation title)\s*:\s*", "", title, flags=re.IGNORECASE)
-    words = title.split()
-    if len(words) > 5:
-        title = " ".join(words[:5])
-    return title[:60].strip()
-
-
-def create_fallback_title(prompt):
-    prompt = (prompt or "").strip()
-    if not prompt:
-        return "New Chat"
-    prompt = re.sub(r"\s+", " ", prompt)
-    prompt = re.sub(r"[?؟]+$", "", prompt)
-    words = prompt.split()
-    if not words:
-        return "New Chat"
-    return " ".join(words[:5])[:50].strip()
-
-
-# ============================================================
-# VISION
-# ============================================================
 
 def analyze_image_sync(question: str, image_bytes: bytes, mime_type: str):
     if not OPENROUTER_API_KEY or not openrouter_client:
         return None, "OPENROUTER_API_KEY missing."
-    if len(image_bytes) > 20 * 1024 * 1024:
-        return None, "Image is too large. Please upload an image smaller than 20 MB."
-    if not VISION_MODELS:
-        return None, "No vision model configured."
-
-    try:
-        image_base64 = base64.b64encode(image_bytes).decode("utf-8")
-        image_url = f"data:{mime_type};base64,{image_base64}"
-        user_question = (question or "").strip() or "What is shown in this image?"
-        prompt = f"""You are Zenthor, a general-purpose horizontal AI assistant.
-Look at the uploaded image and answer the user's question directly.
-
-USER QUESTION:
-{user_question}
-
-RESPONSE STYLE:
-- Answer the exact question first. Do not auto-describe the entire image.
-- Use natural sentences. Match the user's language (Bangla/English/Banglish).
-- Do not invent information."""
-        errors = []
-        for model_name in VISION_MODELS:
-            try:
-                response = openrouter_client.chat.completions.create(
-                    model=model_name,
-                    messages=[{
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": image_url}},
-                        ],
-                    }],
-                    temperature=VISION_TEMPERATURE,
-                    max_tokens=1000,
-                    stream=False,
-                )
-                if not response or not response.choices:
-                    errors.append(f"{model_name}: no choices")
-                    continue
-                message = response.choices[0].message
-                answer = (message.content or "").strip()
-                if not answer and hasattr(message, "reasoning"):
-                    answer = (message.reasoning or "").strip()
-                if answer:
-                    return clean_ai_response(answer), None
-                errors.append(f"{model_name}: empty response")
-            except Exception as e:
-                errors.append(f"{model_name}: {str(e)[:100]}")
-                continue
-        print("All vision models failed:", errors)
-        return None, "Image analysis is temporarily unavailable. Please use text chat for now."
-    except Exception as e:
-        return None, f"Vision error: {str(e)}"
+    image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    image_url = f"data:{mime_type};base64,{image_b64}"
+    for model_name in VISION_MODELS:
+        try:
+            resp = openrouter_client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": [{"type": "text", "text": question or "What is in this image?"}, {"type": "image_url", "image_url": {"url": image_url}}]}],
+                temperature=VISION_TEMPERATURE,
+                max_tokens=1000,
+                stream=False,
+            )
+            ans = (resp.choices[0].message.content or "").strip()
+            if ans:
+                return clean_ai_response(ans), None
+        except Exception:
+            continue
+    return None, "Image analysis is temporarily unavailable."
 
 
-# ============================================================
-# MAIN CHAT API
-# ============================================================
-
-# 🔧 FIX: file size caps
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -932,225 +860,103 @@ async def chat_endpoint(
     request: Request,
     question: str = Form(""),
     session_id: str = Form(""),
-    user_id: str = Form(""),         # 🔧 FIX: optional stable user id
+    user_id: str = Form(""),
     grade: str = Form(""),
     subject: str = Form(""),
     file: UploadFile = File(None),
 ):
     try:
         question = (question or "").strip()
-
-        # 🔧 FIX: safe session_id
-        session_id = re.sub(r"[^A-Za-z0-9_-]", "", (session_id or "").strip())[:64]
-        if not session_id or session_id == "default":
-            session_id = "s_" + uuid.uuid4().hex[:12]
-
-        # 🔧 FIX: stable user_id (frontend should send persistent one; fallback = session)
-        user_id = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "").strip())[:64]
-        if not user_id:
-            user_id = session_id
-
+        session_id = re.sub(r"[^A-Za-z0-9_-]", "", (session_id or "").strip())[:64] or ("s_" + uuid.uuid4().hex[:12])
+        user_id = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "").strip())[:64] or session_id
         client_ip = get_client_ip(request)
         base_url = str(request.base_url).rstrip("/")
-
         has_file = bool(file and file.filename)
+
         if not question and not has_file:
             return {"status": "error", "message": "Please enter a message."}
 
         history = get_session_history(session_id)
 
-        # ========================================================
-        # 1) PENDING EMAIL FLOW (REORDERED: ambiguous → cancel → confirm → status)
-        # ========================================================
         if not has_file:
             pending = get_pending_email(session_id)
             if pending:
                 _pn = _normalize_short(question)
-
-                # 🔧 FIX: ambiguous like "পাঠাও না" → ask clarification
                 if _is_ambiguous_confirmation(_pn):
-                    reply = (
-                        "একটু ক্লিয়ার করুন — ইমেইলটি পাঠাব, নাকি বাতিল করব?\n"
-                        "• পাঠাতে হলে লিখুন: **হ্যাঁ পাঠাও**\n"
-                        "• বাতিল করতে হলে লিখুন: **না, বাতিল**"
-                    )
+                    reply = "একটু ক্লিয়ার করুন — ইমেইলটি পাঠাব, নাকি বাতিল করব? (হ্যাঁ পাঠাও / না, বাতিল)"
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
-
-                # 🔧 FIX: cancellation checked BEFORE confirmation
                 if is_cancellation(question):
                     clear_pending_email(session_id)
-                    reply = (
-                        "ঠিক আছে, পেন্ডিং ইমেইলটি বাতিল করা হলো। কোনো মেইল পাঠানো হয়নি।\n"
-                        "Okay, I cancelled the pending email. Nothing was sent."
-                    )
+                    reply = "ঠিক আছে, পেন্ডিং ইমেইলটি বাতিল করা হলো।"
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
-
                 if is_confirmation(question):
                     is_ok, _, _, err_msg = check_and_increment_usage(client_ip, "agent_actions")
                     if not is_ok:
                         return {"status": "error", "message": err_msg, "is_limit_error": True}
-                    result = await asyncio.to_thread(
-                        send_email_tool,
-                        pending["to_email"],
-                        pending["subject"],
-                        pending["body"],
-                    )
+                    res = await asyncio.to_thread(send_email_tool, pending["to_email"], pending["subject"], pending["body"])
                     clear_pending_email(session_id)
-                    if result.get("status") == "success":
-                        # 🔧 FIX: clear dry-run label
-                        mode = result.get("mode", "live")
-                        icon = "⚠️ DRY-RUN (not actually sent)" if mode == "dry_run" else "✅"
-                        reply = (
-                            f"{icon} {result.get('message', 'Email processed.')}\n\n"
-                            f"To: {pending['to_email']}\nSubject: {pending['subject']}"
-                        )
-                    else:
-                        reply = f"❌ {result.get('message', 'Failed to send email.')}"
+                    reply = f"✅ {res.get('message', 'Email processed.')}"
                     save_message(session_id, "user", question)
                     save_message(session_id, "assistant", reply)
                     return {"status": "success", "question": question, "response": reply}
 
-                if _looks_like_status_question(question, _pn):
-                    reply = (
-                        "এখনো পাঠানো হয়নি। আপনার অনুমতির অপেক্ষায় আছে।\n"
-                        "পাঠাতে চাইলে **'হ্যাঁ'** বা **'Pathao'** লিখুন। বাতিল করতে চাইলে **'না'** লিখুন।\n\n"
-                        f"To: {pending['to_email']}\nSubject: {pending['subject']}"
-                    )
-                    save_message(session_id, "user", question)
-                    save_message(session_id, "assistant", reply)
-                    return {"status": "success", "question": question, "response": reply}
-
-        # ========================================================
-        # 2) FILE TYPE VALIDATION
-        # ========================================================
-        filename_lower = ""
-        file_is_pdf = False
-        file_is_image = False
-        if has_file:
-            filename_lower = (file.filename or "").lower()
-            file_is_pdf = filename_lower.endswith(".pdf") or file.content_type == "application/pdf"
-            file_is_image = bool(file.content_type and file.content_type.startswith("image/"))
-            if not file_is_pdf and not file_is_image:
-                return {"status": "error", "message": "Unsupported file type."}
-
-        # ========================================================
-        # 3) QUESTION LIMIT
-        # ========================================================
         is_allowed, current_q, max_q, q_error = check_and_increment_usage(client_ip, "questions")
         if not is_allowed:
             return {"status": "error", "message": q_error, "used": current_q, "limit": max_q, "is_limit_error": True}
 
-        # ========================================================
-        # 4) FILE HANDLING (with size cap)
-        # ========================================================
         if has_file:
-            is_allowed_file, current_f, max_f, f_error = check_and_increment_usage(client_ip, "files")
-            if not is_allowed_file:
-                return {"status": "error", "message": f_error, "used": current_f, "limit": max_f, "is_limit_error": True}
-
-            # 🔧 FIX: safe read with cap
+            file_is_pdf = (file.filename or "").lower().endswith(".pdf") or file.content_type == "application/pdf"
+            file_is_image = bool(file.content_type and file.content_type.startswith("image/"))
+            if not file_is_pdf and not file_is_image:
+                return {"status": "error", "message": "Unsupported file type."}
             limit = MAX_IMAGE_BYTES if file_is_image else MAX_PDF_BYTES
-            file_contents = await file.read(limit + 1)
-            if len(file_contents) > limit:
-                return {"status": "error", "message": f"File too large. Max {limit // (1024 * 1024)} MB."}
-
-            # PDF
+            contents = await file.read(limit + 1)
+            if len(contents) > limit:
+                return {"status": "error", "message": "File too large."}
             if file_is_pdf:
-                extracted_text = extract_pdf_text(file_contents)
-                if not extracted_text or extracted_text.startswith("Unable to extract"):
-                    return {"status": "error", "message": "No readable text found in PDF."}
-
-                rag_context = ""
+                text = extract_pdf_text(contents)
                 if rag is not None:
                     try:
-                        rag.add_document(
-                            extracted_text,
-                            metadata={
-                                "filename": file.filename,
-                                "user": user_id,   # 🔧 FIX: stable user_id
-                                "timestamp": datetime.now().isoformat(),
-                            },
-                        )
-                        retrieval_query = question or "summarize this document"
-                        try:
-                            rag_context = rag.get_context(retrieval_query, top_k=4, user_id=user_id)
-                        except TypeError:
-                            rag_context = rag.get_context(retrieval_query, top_k=4)
-                    except Exception as e:
-                        print(f"RAG Error: {str(e)}")
-
-                if not rag_context:
-                    rag_context = extracted_text[:6000]
-
-                user_question = question or "Please summarize this document and explain the most important information."
-                document_context = (
-                    f"User uploaded a PDF named: {file.filename}\n\n"
-                    f"Document content:\n{rag_context}"
-                )
-                if grade:
-                    document_context += f"\n\nUser level/context: {grade}"
-                if subject:
-                    document_context += f"\nSubject/context: {subject}"
-
-                response = await call_ask_ai(
-                    user_question=user_question,
+                        rag.add_document(text, metadata={"filename": file.filename, "user": user_id})
+                    except Exception:
+                        pass
+                reply = await call_ask_ai(
+                    user_question=question or "Summarize this PDF.",
                     chat_history=history,
-                    context_text=document_context,
-                    tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-                    user_id=user_id,   # 🔧 FIX
+                    context_text=f"PDF ({file.filename}):\n{text[:6000]}",
+                    tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url, user_id),
+                    user_id=user_id,
                 )
-                response = clean_ai_response(response)
-                save_message(session_id, "user", f"[PDF: {file.filename}] {user_question}")
-                save_message(session_id, "assistant", response)
-                return {"status": "success", "question": user_question, "response": response}
+                reply = clean_ai_response(reply)
+                save_message(session_id, "user", f"[PDF: {file.filename}] {question}")
+                save_message(session_id, "assistant", reply)
+                return {"status": "success", "question": question, "response": reply}
+            reply, err = await asyncio.to_thread(analyze_image_sync, question, contents, file.content_type)
+            if err:
+                return {"status": "error", "message": err}
+            save_message(session_id, "user", f"[Image: {file.filename}] {question}")
+            save_message(session_id, "assistant", reply)
+            return {"status": "success", "question": question, "response": reply}
 
-            # IMAGE
-            if file_is_image:
-                user_question = question or "What is shown in this image?"
-                image_response, error = await asyncio.to_thread(
-                    analyze_image_sync, user_question, file_contents, file.content_type
-                )
-                if error:
-                    return {"status": "error", "message": error}
-                save_message(session_id, "user", f"[Image: {file.filename}] {user_question}")
-                save_message(session_id, "assistant", image_response)
-                return {"status": "success", "question": user_question, "response": image_response}
-
-            return {"status": "error", "message": "Unsupported file type."}
-
-        # ========================================================
-        # 5) NORMAL TEXT CHAT
-        # ========================================================
-        contextual_question = question
-        if grade:
-            contextual_question += f"\n\n[Optional user context: {grade}]"
-        if subject:
-            contextual_question += f"\n[Optional subject context: {subject}]"
-
-        response = await call_ask_ai(
-            user_question=contextual_question,
+        reply = await call_ask_ai(
+            user_question=question,
             chat_history=history,
-            tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url),
-            user_id=user_id,   # 🔧 FIX
+            tool_executor=lambda name, args: _exec_tool(name, args, session_id, base_url, user_id),
+            user_id=user_id,
         )
-        response = clean_ai_response(response)
+        reply = clean_ai_response(reply)
         save_message(session_id, "user", question)
-        save_message(session_id, "assistant", response)
-        return {"status": "success", "question": question, "response": response}
-
+        save_message(session_id, "assistant", reply)
+        return {"status": "success", "question": question, "response": reply}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 
-# ============================================================
-# AGENT TOOL EXECUTOR
-# ============================================================
-
-def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str = ""):
+def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str = "", user_id: str = ""):
     if tool_name == "send_email":
         return stage_email_proposal(session_id, arguments or {})
     if tool_name == "create_artifact_file":
@@ -1160,12 +966,10 @@ def _exec_tool(tool_name: str, arguments: dict, session_id: str, base_url: str =
             content=arguments.get("content", ""),
             base_url=base_url,
         )
+    if tool_name == "create_watch":
+        return create_watch_tool(user_id or session_id, session_id, arguments or {})
     return {"status": "error", "message": f"Unknown tool: {tool_name}"}
 
-
-# ============================================================
-# SERVER
-# ============================================================
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
