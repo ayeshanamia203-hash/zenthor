@@ -1,0 +1,16 @@
+name: Zenthor Watch Runner
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  run-watches:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake and run Zenthor watches
+        run: |
+          curl -fsS -X POST "${{ secrets.RENDER_URL }}/api/watches/run" \
+            -H "x-runner-token: ${{ secrets.WATCH_RUNNER_TOKEN }}" \
+            -H "Content-Type: application/json"
