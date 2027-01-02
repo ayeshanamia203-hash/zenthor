@@ -24,9 +24,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
 
 <style>
-/* ============================================================
-   THEME VARIABLES
-============================================================ */
 :root[data-theme="dark"] {
     --bg-color: #0f1115;
     --bg-elevated: #16181d;
@@ -72,18 +69,10 @@
     --shadow-lg: 0 12px 35px rgba(17, 24, 39, 0.12);
 }
 
-/* ============================================================
-   GLOBAL RESET
-============================================================ */
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    background: var(--bg-color);
-    color: var(--text-color);
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg-color); color: var(--text-color);
     font-family: "Inter", "Noto Sans Bengali", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
     font-size: 15px;
 }
@@ -94,666 +83,211 @@ body { display: flex; }
 ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
-/* ============================================================
-   SIDEBAR
-============================================================ */
 .sidebar-overlay {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(2px);
-    z-index: 999;
+    display: none; position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(2px); z-index: 999;
 }
 .sidebar-overlay.active { display: block; }
 
 .sidebar {
-    width: 268px;
-    height: 100%;
-    background: var(--sidebar-bg);
-    border-right: 1px solid var(--border-color);
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    transition: margin-left 0.25s ease, transform 0.25s ease;
-    z-index: 1000;
+    width: 268px; height: 100%; background: var(--sidebar-bg);
+    border-right: 1px solid var(--border-color); padding: 14px;
+    display: flex; flex-direction: column; flex-shrink: 0;
+    transition: margin-left 0.25s ease, transform 0.25s ease; z-index: 1000;
 }
 .sidebar.collapsed { margin-left: -268px; }
 
-.sidebar-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 6px 14px 6px;
-}
-.brand-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 700;
-    font-size: 17px;
-    letter-spacing: -0.02em;
-}
-/* ============================================================
-   LOGO (REPLACE LATER WITH YOUR OWN IMAGE/SVG ANYTIME)
-   To replace: put logo.png in repo and replace inner <i> with:
-   <img src="logo.png" style="width:100%;height:100%;object-fit:contain;border-radius:8px;">
-============================================================ */
+.sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px 6px; }
+.brand-row { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.02em; }
 .brand-logo {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
+    width: 30px; height: 30px; border-radius: 9px;
     background: linear-gradient(135deg, var(--accent-solid), #a855f7);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-size: 14px;
-    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35);
-    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 14px; box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35); overflow: hidden;
 }
 .sidebar-close-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    padding: 6px 8px;
-    border-radius: 8px;
-    font-size: 16px;
-    display: none;
+    background: transparent; border: none; color: var(--text-muted);
+    cursor: pointer; padding: 6px 8px; border-radius: 8px; font-size: 16px; display: none;
 }
 .sidebar-close-btn:hover { background: var(--btn-hover); color: var(--text-color); }
 
-.sidebar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-}
+.sidebar-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .new-chat-btn {
-    flex: 1;
-    background: var(--accent-soft);
-    color: var(--accent-color);
-    border: 1px solid var(--accent-ring);
-    border-radius: 11px;
-    padding: 10px 14px;
-    font-weight: 600;
-    font-size: 14px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 9px;
+    flex: 1; background: var(--accent-soft); color: var(--accent-color);
+    border: 1px solid var(--accent-ring); border-radius: 11px; padding: 10px 14px;
+    font-weight: 600; font-size: 14px; cursor: pointer; display: flex; align-items: center; gap: 9px;
     transition: all 0.15s ease;
 }
-.new-chat-btn:hover {
-    background: var(--accent-solid);
-    color: #fff;
-    border-color: var(--accent-solid);
-}
+.new-chat-btn:hover { background: var(--accent-solid); color: #fff; border-color: var(--accent-solid); }
 .search-btn {
-    background: transparent;
-    border: 1px solid var(--border-color);
-    color: var(--text-muted);
-    cursor: pointer;
-    width: 40px;
-    height: 40px;
-    border-radius: 11px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 15px;
-    transition: all 0.15s ease;
+    background: transparent; border: 1px solid var(--border-color); color: var(--text-muted);
+    cursor: pointer; width: 40px; height: 40px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: center; font-size: 15px; transition: all 0.15s ease;
 }
 .search-btn:hover { background: var(--btn-hover); color: var(--text-color); }
 
 #searchContainer { display: none; margin-bottom: 10px; }
 #chatSearchInput {
-    width: 100%;
-    padding: 9px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--border-color);
-    background: var(--input-bg);
-    color: var(--text-color);
-    font-size: 13.5px;
-    outline: none;
+    width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border-color);
+    background: var(--input-bg); color: var(--text-color); font-size: 13.5px; outline: none;
 }
 #chatSearchInput:focus { border-color: var(--accent-color); }
 
 .history-list { flex: 1; overflow-y: auto; padding-right: 2px; }
 .history-label {
-    color: var(--text-muted);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    margin: 14px 8px 6px;
-    text-transform: uppercase;
+    color: var(--text-muted); font-size: 11px; font-weight: 700;
+    letter-spacing: 0.05em; margin: 14px 8px 6px; text-transform: uppercase;
 }
 .history-item {
-    display: flex;
-    align-items: center;
-    padding: 9px 11px;
-    border-radius: 10px;
-    color: var(--text-muted);
-    cursor: pointer;
-    font-size: 13.5px;
-    margin-bottom: 3px;
-    user-select: none;
-    transition: background 0.15s, color 0.15s;
+    display: flex; align-items: center; padding: 9px 11px; border-radius: 10px;
+    color: var(--text-muted); cursor: pointer; font-size: 13.5px; margin-bottom: 3px;
+    user-select: none; transition: background 0.15s, color 0.15s;
 }
-.history-item:hover, .history-item.active {
-    background: var(--btn-hover);
-    color: var(--text-color);
-}
-.history-title {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
+.history-item:hover, .history-item.active { background: var(--btn-hover); color: var(--text-color); }
+.history-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; display: flex; align-items: center; gap: 8px; }
 .pinned-icon { color: #f59e0b; margin-left: auto; font-size: 12px; }
 
-/* ============================================================
-   CONTEXT MENU
-============================================================ */
 .chat-context-menu {
-    display: none;
-    position: fixed;
-    min-width: 185px;
-    background: var(--menu-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    box-shadow: var(--shadow-lg);
-    padding: 6px;
-    z-index: 5000;
+    display: none; position: fixed; min-width: 185px; background: var(--menu-bg);
+    border: 1px solid var(--border-color); border-radius: 12px; box-shadow: var(--shadow-lg);
+    padding: 6px; z-index: 5000;
 }
 .chat-context-menu.show { display: block; }
 .context-item {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    width: 100%;
-    padding: 9px 11px;
-    border: none;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--text-color);
-    text-align: left;
-    cursor: pointer;
-    font-size: 13.5px;
+    display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 11px;
+    border: none; border-radius: 8px; background: transparent; color: var(--text-color);
+    text-align: left; cursor: pointer; font-size: 13.5px;
 }
 .context-item:hover { background: var(--btn-hover); }
 .context-item.delete { color: #ef4444; }
 .context-item i { width: 16px; text-align: center; }
 
-/* ============================================================
-   MAIN CHAT AREA
-============================================================ */
 .main-chat {
-    flex: 1;
-    width: 100%;
-    height: 100vh;
-    height: 100dvh;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--bg-color);
+    flex: 1; width: 100%; height: 100vh; height: 100dvh;
+    display: flex; flex-direction: column; overflow: hidden; background: var(--bg-color);
 }
-
 .chat-header {
-    height: 58px;
-    padding: 0 20px;
-    border-bottom: 1px solid var(--border-color);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-shrink: 0;
-    background: var(--bg-color);
+    height: 58px; padding: 0 20px; border-bottom: 1px solid var(--border-color);
+    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; background: var(--bg-color);
 }
 .header-left { display: flex; align-items: center; gap: 10px; }
 .toggle-btn {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 16px;
-    transition: background 0.15s, color 0.15s;
+    background: transparent; border: none; color: var(--text-muted); cursor: pointer;
+    width: 36px; height: 36px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 16px;
 }
 .toggle-btn:hover { background: var(--btn-hover); color: var(--text-color); }
-
-.header-title {
-    font-weight: 700;
-    font-size: 16px;
-    letter-spacing: -0.01em;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.header-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
-}
+.header-title { font-weight: 700; font-size: 16px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+.header-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
 .header-right { display: flex; align-items: center; gap: 8px; }
-
 .theme-btn {
-    background: transparent;
-    border: 1px solid var(--border-color);
-    color: var(--text-color);
-    cursor: pointer;
-    padding: 6px 12px;
-    border-radius: 999px;
-    font-size: 13px;
-    font-weight: 500;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    transition: background 0.15s;
+    background: transparent; border: 1px solid var(--border-color); color: var(--text-color);
+    cursor: pointer; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500;
+    display: flex; align-items: center; gap: 6px;
 }
 .theme-btn:hover { background: var(--btn-hover); }
 
-.chat-container {
-    flex: 1;
-    overflow-y: auto;
-    padding: 24px 16px 12px;
-    width: 100%;
-    max-width: 860px;
-    margin: 0 auto;
-}
+.chat-container { flex: 1; overflow-y: auto; padding: 24px 16px 12px; width: 100%; max-width: 860px; margin: 0 auto; }
 
-/* Welcome Screen */
 .welcome-screen {
-    min-height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    text-align: center;
-    padding: 20px 10px;
+    min-height: 100%; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; text-align: center; padding: 20px 10px;
 }
 .welcome-icon {
-    width: 56px;
-    height: 56px;
-    border-radius: 16px;
+    width: 56px; height: 56px; border-radius: 16px;
     background: linear-gradient(135deg, var(--accent-solid), #a855f7);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-size: 24px;
-    margin-bottom: 16px;
-    box-shadow: 0 8px 24px rgba(99, 102, 241, 0.30);
-    overflow: hidden;
+    display: flex; align-items: center; justify-content: center; color: #fff; font-size: 24px;
+    margin-bottom: 16px; box-shadow: 0 8px 24px rgba(99, 102, 241, 0.30); overflow: hidden;
 }
-.welcome-screen h2 {
-    font-size: 26px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    margin: 0 0 8px 0;
-}
-.welcome-screen p {
-    color: var(--text-muted);
-    font-size: 15px;
-    margin: 0 0 24px 0;
-    max-width: 460px;
-}
-.suggestion-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    width: 100%;
-    max-width: 520px;
-}
+.welcome-screen h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 8px 0; }
+.welcome-screen p { color: var(--text-muted); font-size: 15px; margin: 0 0 24px 0; max-width: 460px; }
+.suggestion-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; max-width: 520px; }
 .suggestion-chip {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-color);
-    border-radius: 14px;
-    padding: 12px 14px;
-    text-align: left;
-    cursor: pointer;
-    color: var(--text-color);
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    transition: all 0.15s ease;
-    font-size: 13.5px;
+    background: var(--bg-elevated); border: 1px solid var(--border-color); border-radius: 14px;
+    padding: 12px 14px; text-align: left; cursor: pointer; color: var(--text-color);
+    display: flex; align-items: flex-start; gap: 10px; transition: all 0.15s ease; font-size: 13.5px;
 }
-.suggestion-chip:hover {
-    border-color: var(--accent-color);
-    background: var(--accent-soft);
-    transform: translateY(-1px);
-}
-.suggestion-chip i {
-    color: var(--accent-color);
-    margin-top: 2px;
-    font-size: 15px;
-}
+.suggestion-chip:hover { border-color: var(--accent-color); background: var(--accent-soft); transform: translateY(-1px); }
+.suggestion-chip i { color: var(--accent-color); margin-top: 2px; font-size: 15px; }
 .suggestion-chip strong { display: block; font-weight: 600; margin-bottom: 2px; }
 .suggestion-chip span { color: var(--text-muted); font-size: 12px; }
 
-/* Messages */
-.message {
-    display: flex;
-    margin-bottom: 22px;
-    width: 100%;
-}
+.message { display: flex; margin-bottom: 22px; width: 100%; }
 .message.user { justify-content: flex-end; }
 .message.ai { justify-content: flex-start; }
-
 .message.user .bubble {
-    background: var(--user-bubble-bg);
-    border: 1px solid var(--user-bubble-border);
-    border-radius: 18px 18px 4px 18px;
-    padding: 10px 15px;
-    width: fit-content;
-    max-width: 85%;
-    text-align: start;
+    background: var(--user-bubble-bg); border: 1px solid var(--user-bubble-border);
+    border-radius: 18px 18px 4px 18px; padding: 10px 15px; width: fit-content; max-width: 85%; text-align: start;
 }
-.message.ai .bubble {
-    width: 100%;
-    max-width: 100%;
-    text-align: start;
-    padding: 2px 2px;
-}
-
-.bubble {
-    color: var(--text-color);
-    font-size: 15px;
-    line-height: 1.65;
-    word-wrap: break-word;
-    unicode-bidi: plaintext;
-}
+.message.ai .bubble { width: 100%; max-width: 100%; text-align: start; padding: 2px 2px; }
+.bubble { color: var(--text-color); font-size: 15px; line-height: 1.65; word-wrap: break-word; unicode-bidi: plaintext; }
 .bubble strong { color: var(--strong-color); font-weight: 600; }
 .bubble table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
 .bubble th, .bubble td { border: 1px solid var(--border-color); padding: 8px 10px; text-align: left; }
 .bubble th { background: var(--surface); font-weight: 600; }
 .bubble a { color: var(--accent-color); text-decoration: underline; text-underline-offset: 3px; }
 .bubble hr { border: none; border-top: 1px solid var(--border-color); margin: 14px 0; }
+.ai-header { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; color: var(--accent-color); margin-bottom: 6px; }
 
-.ai-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 600;
-    font-size: 13.5px;
-    color: var(--accent-color);
-    margin-bottom: 6px;
-}
-
-/* Code Blocks */
-.code-container {
-    margin: 12px 0;
-    border-radius: 10px;
-    overflow: hidden;
-    border: 1px solid #2e3440;
-    background: #1e222a;
-    direction: ltr;
-    text-align: left;
-}
-.code-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: #171a21;
-    padding: 6px 12px;
-    font-size: 12px;
-    color: #9ca3af;
-    direction: ltr;
-}
+.code-container { margin: 12px 0; border-radius: 10px; overflow: hidden; border: 1px solid #2e3440; background: #1e222a; direction: ltr; text-align: left; }
+.code-header { display: flex; justify-content: space-between; align-items: center; background: #171a21; padding: 6px 12px; font-size: 12px; color: #9ca3af; }
 pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; direction: ltr; text-align: left; }
-.copy-code-btn {
-    background: #2d3340;
-    color: #e5e7eb;
-    border: none;
-    border-radius: 5px;
-    padding: 3px 9px;
-    font-size: 12px;
-    cursor: pointer;
-}
+.copy-code-btn { background: #2d3340; color: #e5e7eb; border: none; border-radius: 5px; padding: 3px 9px; font-size: 12px; cursor: pointer; }
 .copy-code-btn:hover { background: var(--accent-solid); color: #fff; }
 
-.uploaded-img-preview {
-    display: block;
-    max-width: 260px;
-    max-height: 240px;
-    object-fit: contain;
-    border-radius: 10px;
-    margin-bottom: 6px;
-}
-.pdf-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    background: var(--surface);
-    border: 1px solid #ef4444;
-    color: #ef4444;
-    padding: 6px 11px;
-    border-radius: 8px;
-    font-size: 13px;
-}
+.uploaded-img-preview { display: block; max-width: 260px; max-height: 240px; object-fit: contain; border-radius: 10px; margin-bottom: 6px; }
+.pdf-badge { display: inline-flex; align-items: center; gap: 7px; background: var(--surface); border: 1px solid #ef4444; color: #ef4444; padding: 6px 11px; border-radius: 8px; font-size: 13px; }
 
-/* ============================================================
-   INPUT BOX (SLIM + AUTO-EXPAND UP TO LIMIT)
-============================================================ */
-.input-container-box {
-    width: 100%;
-    padding: 8px 16px 14px;
-    background: var(--bg-color);
-    flex-shrink: 0;
-}
-.input-wrapper {
-    width: 100%;
-    max-width: 820px;
-    margin: 0 auto;
-    position: relative;
-}
-
+.input-container-box { width: 100%; padding: 8px 16px 14px; background: var(--bg-color); flex-shrink: 0; }
+.input-wrapper { width: 100%; max-width: 820px; margin: 0 auto; position: relative; }
 .input-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    background: var(--input-bg);
-    border: 1px solid var(--input-border);
-    border-radius: 24px;
-    padding: 8px 10px 8px 12px;
+    display: flex; flex-direction: column; gap: 6px; background: var(--input-bg);
+    border: 1px solid var(--input-border); border-radius: 24px; padding: 8px 10px 8px 12px;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.input-box:focus-within {
-    border-color: var(--accent-color);
-    box-shadow: 0 0 0 3px var(--accent-ring);
-}
+.input-box:focus-within { border-color: var(--accent-color); box-shadow: 0 0 0 3px var(--accent-ring); }
 
-#filePreviewArea {
-    display: none;
-    position: relative;
-    width: fit-content;
-    padding: 2px 0 4px 2px;
-}
-#previewImgThumb {
-    width: 56px;
-    height: 56px;
-    object-fit: cover;
-    border-radius: 10px;
-    border: 1px solid var(--border-color);
-}
-#pdfPreviewThumb {
-    display: none;
-    background: var(--surface);
-    border: 1px solid #ef4444;
-    color: #ef4444;
-    padding: 6px 10px;
-    border-radius: 9px;
-    font-size: 12.5px;
-}
+#filePreviewArea { display: none; position: relative; width: fit-content; padding: 2px 0 4px 2px; }
+#previewImgThumb { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border-color); }
+#pdfPreviewThumb { display: none; background: var(--surface); border: 1px solid #ef4444; color: #ef4444; padding: 6px 10px; border-radius: 9px; font-size: 12.5px; }
 .close-img-btn {
-    position: absolute;
-    top: -6px;
-    right: -6px;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 50%;
-    background: #ef4444;
-    color: #fff;
-    cursor: pointer;
-    font-size: 11px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border: none;
+    border-radius: 50%; background: #ef4444; color: #fff; cursor: pointer; font-size: 11px;
+    display: flex; align-items: center; justify-content: center;
 }
 
-.input-controls {
-    display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    width: 100%;
+.input-controls { display: flex; align-items: flex-end; gap: 6px; width: 100%; }
+.plus-btn, .mic-btn, .send-btn {
+    width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-
-.plus-btn {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    border: none;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 17px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: background 0.15s, color 0.15s;
-}
-.plus-btn:hover { background: var(--btn-hover); color: var(--text-color); }
-
-#chatForm {
-    display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-}
-
-.chat-textarea {
-    flex: 1;
-    min-width: 0;
-    width: 100%;
-    background: transparent;
-    border: none;
-    outline: none;
-    color: var(--text-color);
-    resize: none;
-    min-height: 26px;
-    max-height: 168px; /* Limit: about 6-7 lines */
-    padding: 6px 4px;
-    font-size: 15px;
-    line-height: 1.45;
-    font-family: inherit;
-    overflow-y: hidden;
-}
-.chat-textarea:disabled { opacity: 0.5; cursor: not-allowed; }
-.chat-textarea::placeholder { color: var(--text-muted); }
-
-.mic-btn {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    border: none;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 16px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: background 0.15s, color 0.15s;
-}
-.mic-btn:hover { background: var(--btn-hover); color: var(--accent-color); }
+.plus-btn, .mic-btn { background: transparent; color: var(--text-muted); font-size: 16px; }
+.plus-btn:hover, .mic-btn:hover { background: var(--btn-hover); color: var(--text-color); }
 .mic-btn.recording { color: #ef4444 !important; animation: pulse 1.2s infinite; }
 @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.15); } 100% { transform: scale(1); } }
 
-.send-btn {
-    width: 36px;
-    height: 36px;
-    min-width: 36px;
-    border-radius: 50%;
-    border: none;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    flex-shrink: 0;
-    background: var(--accent-solid);
-    color: #ffffff;
-    font-size: 14px;
-    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35);
-    transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+#chatForm { display: flex; align-items: flex-end; gap: 6px; flex: 1; min-width: 0; margin: 0; }
+.chat-textarea {
+    flex: 1; min-width: 0; width: 100%; background: transparent; border: none; outline: none;
+    color: var(--text-color); resize: none; min-height: 26px; max-height: 168px; padding: 6px 4px;
+    font-size: 15px; line-height: 1.45; font-family: inherit; overflow-y: hidden;
 }
-.send-btn:hover:not(:disabled) { transform: scale(1.06); background: #4f46e5; }
-.send-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+.send-btn { background: var(--accent-solid); color: #fff; font-size: 14px; }
+.send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-/* ============================================================
-   ATTACH MENU
-============================================================ */
 .custom-attach-menu {
-    display: none;
-    position: absolute;
-    bottom: calc(100% + 10px);
-    left: 0;
-    background: var(--modal-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 14px;
-    width: 205px;
-    box-shadow: var(--shadow-lg);
-    z-index: 2000;
-    overflow: hidden;
-    padding: 6px;
+    display: none; position: absolute; bottom: calc(100% + 10px); left: 0;
+    background: var(--modal-bg); border: 1px solid var(--border-color); border-radius: 14px;
+    width: 205px; box-shadow: var(--shadow-lg); z-index: 2000; padding: 6px;
 }
 .custom-attach-menu.show { display: block; }
-.attach-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px;
-    border-radius: 9px;
-    cursor: pointer;
-    color: var(--text-color);
-    font-size: 14px;
-    transition: background 0.15s;
-}
+.attach-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-radius: 9px; cursor: pointer; font-size: 14px; }
 .attach-item:hover { background: var(--btn-hover); }
-.attach-item i { font-size: 15px; color: var(--text-muted); }
 
-/* ============================================================
-   RESPONSIVE
-============================================================ */
 @media (max-width: 900px) {
-    .sidebar {
-        position: fixed;
-        top: 0;
-        bottom: 0;
-        left: 0;
-        box-shadow: var(--shadow-lg);
-    }
+    .sidebar { position: fixed; top: 0; bottom: 0; left: 0; box-shadow: var(--shadow-lg); }
     .sidebar.collapsed { margin-left: 0; transform: translateX(-100%); }
     .sidebar-close-btn { display: flex; align-items: center; justify-content: center; }
     .suggestion-grid { grid-template-columns: 1fr; max-width: 400px; }
-    .chat-container { padding: 18px 12px 10px; }
-    .input-container-box { padding: 6px 10px 12px; }
 }
 </style>
 </head>
@@ -764,7 +298,6 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
         <div class="brand-row">
-            <!-- LOGO ICON: Replace <i> with <img src="logo.png"> later if desired -->
             <div class="brand-logo"><i class="fa-solid fa-bolt"></i></div>
             <span>Zenthor</span>
         </div>
@@ -813,45 +346,24 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
     <div class="input-container-box">
         <div class="input-wrapper">
             <div class="custom-attach-menu" id="attachMenu">
-                <div class="attach-item" onclick="triggerGallery()">
-                    <span>Photos</span>
-                    <i class="fa-regular fa-image"></i>
-                </div>
-                <div class="attach-item" onclick="triggerCamera()">
-                    <span>Camera</span>
-                    <i class="fa-solid fa-camera"></i>
-                </div>
-                <div class="attach-item" onclick="triggerPDF()">
-                    <span>Files (PDF)</span>
-                    <i class="fa-solid fa-paperclip"></i>
-                </div>
+                <div class="attach-item" onclick="triggerGallery()"><span>Photos</span><i class="fa-regular fa-image"></i></div>
+                <div class="attach-item" onclick="triggerCamera()"><span>Camera</span><i class="fa-solid fa-camera"></i></div>
+                <div class="attach-item" onclick="triggerPDF()"><span>Files (PDF)</span><i class="fa-solid fa-paperclip"></i></div>
             </div>
 
             <div class="input-box">
                 <div id="filePreviewArea">
                     <img id="previewImgThumb" src="" alt="Image preview" style="display:none;">
-                    <div id="pdfPreviewThumb">
-                        <i class="fa-solid fa-file-pdf me-1"></i>
-                        <span id="pdfFileName">document.pdf</span>
-                    </div>
-                    <button class="close-img-btn" onclick="clearSelectedFile()" aria-label="Remove file">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
+                    <div id="pdfPreviewThumb"><i class="fa-solid fa-file-pdf"></i> <span id="pdfFileName">document.pdf</span></div>
+                    <button class="close-img-btn" onclick="clearSelectedFile()" aria-label="Remove file"><i class="fa-solid fa-xmark"></i></button>
                 </div>
 
                 <div class="input-controls">
-                    <button class="plus-btn" type="button" onclick="toggleAttachMenu(event)" aria-label="Attach file">
-                        <i class="fa-solid fa-plus"></i>
-                    </button>
-
+                    <button class="plus-btn" type="button" onclick="toggleAttachMenu(event)" aria-label="Attach file"><i class="fa-solid fa-plus"></i></button>
                     <form id="chatForm">
                         <textarea id="question" class="chat-textarea" rows="1" placeholder="Ask Zenthor..."></textarea>
-                        <button type="button" class="mic-btn" id="micBtn" onclick="toggleVoiceRecording()" title="Voice to text">
-                            <i class="fa-solid fa-microphone"></i>
-                        </button>
-                        <button type="button" class="send-btn" id="sendBtn" onclick="handleSend()" title="Send">
-                            <i class="fa-solid fa-arrow-up"></i>
-                        </button>
+                        <button type="button" class="mic-btn" id="micBtn" onclick="toggleVoiceRecording()" title="Voice to text"><i class="fa-solid fa-microphone"></i></button>
+                        <button type="button" class="send-btn" id="sendBtn" onclick="handleSend()" title="Send"><i class="fa-solid fa-arrow-up"></i></button>
                     </form>
                 </div>
             </div>
@@ -860,16 +372,9 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 </main>
 
 <div class="chat-context-menu" id="chatContextMenu">
-    <button class="context-item" onclick="contextPin()">
-        <i class="fa-solid fa-thumbtack"></i>
-        <span id="contextPinText">Pin</span>
-    </button>
-    <button class="context-item" onclick="contextRename()">
-        <i class="fa-solid fa-pen"></i> Rename
-    </button>
-    <button class="context-item delete" onclick="contextDelete()">
-        <i class="fa-solid fa-trash"></i> Delete
-    </button>
+    <button class="context-item" onclick="contextPin()"><i class="fa-solid fa-thumbtack"></i><span id="contextPinText">Pin</span></button>
+    <button class="context-item" onclick="contextRename()"><i class="fa-solid fa-pen"></i> Rename</button>
+    <button class="context-item delete" onclick="contextDelete()"><i class="fa-solid fa-trash"></i> Delete</button>
 </div>
 
 <input type="file" id="galleryInput" accept="image/*" style="display:none" onchange="handleFileSelect(this)">
@@ -877,9 +382,12 @@ pre { margin: 0 !important; padding: 12px !important; overflow-x: auto; directio
 <input type="file" id="pdfInput" accept="application/pdf" style="display:none" onchange="handleFileSelect(this)">
 
 <script>
-/* ============================================================
-   VARIABLES & STATE
-============================================================ */
+const ZENTHOR_USER_ID = localStorage.getItem("zenthor_user_id") || (() => {
+    const id = "u_" + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "").slice(0, 16) : (Date.now().toString(36) + Math.random().toString(36).slice(2, 10)));
+    localStorage.setItem("zenthor_user_id", id);
+    return id;
+})();
+
 let selectedFile = null;
 let selectedFileDataURL = null;
 let contextSessionId = null;
@@ -891,14 +399,9 @@ const chatBox = document.getElementById("chatBox");
 const historyList = document.getElementById("historyList");
 const micBtn = document.getElementById("micBtn");
 const attachMenu = document.getElementById("attachMenu");
-
-const TEXTAREA_MAX_HEIGHT = 168; // ~6-7 lines limit
-
+const TEXTAREA_MAX_HEIGHT = 168;
 let globalLimitLocked = localStorage.getItem("zenthor_limit_locked") === "true";
 
-/* ============================================================
-   INDEXEDDB
-============================================================ */
 const DB_NAME = "Zenthor_DB";
 const DB_VERSION = 1;
 const STORE_NAME = "sessions";
@@ -907,132 +410,87 @@ let allSessions = {};
 let currentSessionId = localStorage.getItem("zenthor_current_session_id") || null;
 
 function openDatabase() {
-    return new Promise(function(resolve, reject) {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onupgradeneeded = function(event) {
-            const database = event.target.result;
-            if (!database.objectStoreNames.contains(STORE_NAME)) {
-                database.createObjectStore(STORE_NAME, { keyPath: "id" });
-            }
+    return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+            const d = e.target.result;
+            if (!d.objectStoreNames.contains(STORE_NAME)) d.createObjectStore(STORE_NAME, { keyPath: "id" });
         };
-        request.onsuccess = function(event) { db = event.target.result; resolve(db); };
-        request.onerror = function() { reject(request.error); };
+        req.onsuccess = (e) => { db = e.target.result; resolve(db); };
+        req.onerror = () => reject(req.error);
     });
 }
-
 function loadAllSessions() {
-    return new Promise(function(resolve, reject) {
-        if (!db) { resolve({}); return; }
-        const transaction = db.transaction(STORE_NAME, "readonly");
-        const store = transaction.objectStore(STORE_NAME);
-        const request = store.getAll();
-        request.onsuccess = function() {
-            const sessions = {};
-            (request.result || []).forEach(function(session) { sessions[session.id] = session; });
-            resolve(sessions);
+    return new Promise((resolve) => {
+        if (!db) return resolve({});
+        const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => {
+            const map = {};
+            (req.result || []).forEach(s => { map[s.id] = s; });
+            resolve(map);
         };
-        request.onerror = function() { reject(request.error); };
+        req.onerror = () => resolve({});
     });
 }
-
 function saveSession(session) {
-    return new Promise(function(resolve, reject) {
-        if (!db || !session || !session.id) { resolve(); return; }
-        const transaction = db.transaction(STORE_NAME, "readwrite");
-        const store = transaction.objectStore(STORE_NAME);
-        const request = store.put(session);
-        request.onsuccess = function() { resolve(); };
-        request.onerror = function() { reject(request.error); };
+    return new Promise((resolve) => {
+        if (!db || !session || !session.id) return resolve();
+        const req = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(session);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
     });
 }
-
 function deleteSessionFromDB(id) {
-    return new Promise(function(resolve, reject) {
-        if (!db) { resolve(); return; }
-        const transaction = db.transaction(STORE_NAME, "readwrite");
-        const store = transaction.objectStore(STORE_NAME);
-        const request = store.delete(id);
-        request.onsuccess = function() { resolve(); };
-        request.onerror = function() { reject(request.error); };
+    return new Promise((resolve) => {
+        if (!db) return resolve();
+        const req = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).delete(id);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
     });
 }
 
-/* ============================================================
-   DEFAULT WELCOME + ENGLISH-FIRST SUGGESTIONS (GLOBAL)
-============================================================ */
 const DEFAULT_WELCOME = `
 <div class="welcome-screen" id="welcomeScreen">
-    <!-- LOGO ICON: Replace <i> with <img src="logo.png"> later if desired -->
     <div class="welcome-icon"><i class="fa-solid fa-bolt"></i></div>
     <h2>Hello, I'm Zenthor</h2>
-    <p>Your autonomous AI agent. I can search live web, analyze PDFs, run Python math, create downloadable reports, and send emails with your approval.</p>
+    <p>Your autonomous AI agent. I can search live web, analyze PDFs, run Python math, create downloadable reports, and set proactive watches.</p>
     <div class="suggestion-grid">
         <div class="suggestion-chip" data-prompt="What is the biggest AI news today? Cite your sources.">
-            <i class="fa-solid fa-newspaper"></i>
-            <div><strong>Latest AI News</strong><span>Live search with sources</span></div>
+            <i class="fa-solid fa-newspaper"></i><div><strong>Latest AI News</strong><span>Live search with sources</span></div>
         </div>
-        <div class="suggestion-chip" data-prompt="Compare today's weather in New York and London and create a downloadable CSV report.">
-            <i class="fa-solid fa-cloud-sun"></i>
-            <div><strong>Weather Compare + CSV</strong><span>Live data + downloadable file</span></div>
+        <div class="suggestion-chip" data-prompt="Compare today's weather in New York and London.">
+            <i class="fa-solid fa-cloud-sun"></i><div><strong>Weather Compare</strong><span>Live weather data</span></div>
         </div>
         <div class="suggestion-chip" data-prompt="Write an email to my friend saying I will be late tomorrow. Email: friend@example.com, my name is Imran.">
-            <i class="fa-solid fa-envelope"></i>
-            <div><strong>Draft an Email</strong><span>Human-in-the-loop approval</span></div>
+            <i class="fa-solid fa-envelope"></i><div><strong>Draft an Email</strong><span>Human-in-the-loop approval</span></div>
         </div>
-        <div class="suggestion-chip" data-prompt="If I invest $5,000 per month for 8 years at 10% annual return compounded monthly, what is the final amount? Use Python.">
-            <i class="fa-solid fa-calculator"></i>
-            <div><strong>Exact Python Math</strong><span>Zero-hallucination calculation</span></div>
+        <div class="suggestion-chip" data-prompt="Alert me when there is news about Nvidia.">
+            <i class="fa-solid fa-radar"></i><div><strong>Set a Watch</strong><span>Background update trigger</span></div>
         </div>
     </div>
-</div>
-`;
+</div>`;
 
-chatBox.addEventListener("click", function(e) {
+chatBox.addEventListener("click", (e) => {
     const chip = e.target.closest(".suggestion-chip");
-    if (!chip) return;
-    if (globalLimitLocked) return;
-    const promptText = chip.getAttribute("data-prompt") || "";
-    if (!promptText) return;
-    questionInput.value = promptText;
+    if (!chip || globalLimitLocked) return;
+    questionInput.value = chip.getAttribute("data-prompt") || "";
     autoResizeTextarea();
     handleSend();
 });
 
-/* ============================================================
-   THEME & SIDEBAR
-============================================================ */
-function initTheme() {
-    const savedTheme = localStorage.getItem("zenthor_theme") || "dark";
-    setTheme(savedTheme);
-}
-function toggleTheme() {
-    const current = document.documentElement.getAttribute("data-theme");
-    setTheme(current === "dark" ? "light" : "dark");
-}
+function initTheme() { setTheme(localStorage.getItem("zenthor_theme") || "dark"); }
+function toggleTheme() { setTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"); }
 function setTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("zenthor_theme", theme);
-    const icon = document.getElementById("themeIcon");
-    const text = document.getElementById("themeText");
-    if (theme === "light") {
-        icon.className = "fa-solid fa-moon";
-        text.innerText = "Dark";
-    } else {
-        icon.className = "fa-solid fa-sun";
-        text.innerText = "Light";
-    }
+    document.getElementById("themeIcon").className = theme === "light" ? "fa-solid fa-moon" : "fa-solid fa-sun";
+    document.getElementById("themeText").innerText = theme === "light" ? "Dark" : "Light";
 }
 function toggleSidebar() {
     const sidebar = document.getElementById("sidebar");
     const overlay = document.getElementById("sidebarOverlay");
     sidebar.classList.toggle("collapsed");
-    if (window.innerWidth <= 900) {
-        if (!sidebar.classList.contains("collapsed")) {
-            overlay.classList.add("active");
-        } else {
-            overlay.classList.remove("active");
-        }
-    }
+    if (window.innerWidth <= 900) overlay.classList.toggle("active", !sidebar.classList.contains("collapsed"));
 }
 function mobileSidebarCheck() {
     if (window.innerWidth <= 900) {
@@ -1040,587 +498,278 @@ function mobileSidebarCheck() {
         document.getElementById("sidebarOverlay").classList.remove("active");
     }
 }
-
-/* ============================================================
-   SEARCH
-============================================================ */
 function toggleSearch() {
-    const container = document.getElementById("searchContainer");
-    const input = document.getElementById("chatSearchInput");
-    if (container.style.display === "none" || container.style.display === "") {
-        container.style.display = "block";
-        input.focus();
-    } else {
-        container.style.display = "none";
-        input.value = "";
-        currentSearchQuery = "";
-        renderSidebarHistory();
-    }
+    const c = document.getElementById("searchContainer");
+    const i = document.getElementById("chatSearchInput");
+    const show = c.style.display === "none" || c.style.display === "";
+    c.style.display = show ? "block" : "none";
+    if (show) i.focus(); else { i.value = ""; currentSearchQuery = ""; renderSidebarHistory(); }
 }
-function filterChats(query) {
-    currentSearchQuery = query.toLowerCase().trim();
-    renderSidebarHistory();
-}
+function filterChats(q) { currentSearchQuery = q.toLowerCase().trim(); renderSidebarHistory(); }
 
-/* ============================================================
-   INIT
-============================================================ */
-window.addEventListener("DOMContentLoaded", async function() {
+window.addEventListener("DOMContentLoaded", async () => {
     initTheme();
     mobileSidebarCheck();
-
-    const today = new Date().toDateString();
-    const lastLockDate = localStorage.getItem("zenthor_lock_date");
-    if (lastLockDate && lastLockDate !== today) {
-        globalLimitLocked = false;
-        localStorage.setItem("zenthor_limit_locked", "false");
-        localStorage.removeItem("zenthor_lock_date");
-    }
-
     try {
         await openDatabase();
         allSessions = await loadAllSessions();
-    } catch (error) {
-        console.error("Database error:", error);
-        allSessions = {};
-    }
-
+    } catch (e) { allSessions = {}; }
     if (currentSessionId && allSessions[currentSessionId]) {
         renderSidebarHistory();
         loadSession(currentSessionId);
     } else {
         prepareNewChat();
     }
+    setTimeout(pollLatestNotification, 1200);
 });
 
-/* ============================================================
-   AUTO-EXPANDING TEXTAREA + ENTER = NEW LINE
-============================================================ */
 function autoResizeTextarea() {
     questionInput.style.height = "auto";
-    const newHeight = Math.min(questionInput.scrollHeight, TEXTAREA_MAX_HEIGHT);
-    questionInput.style.height = newHeight + "px";
+    questionInput.style.height = Math.min(questionInput.scrollHeight, TEXTAREA_MAX_HEIGHT) + "px";
     questionInput.style.overflowY = questionInput.scrollHeight > TEXTAREA_MAX_HEIGHT ? "auto" : "hidden";
 }
-
-function resetTextarea() {
-    questionInput.value = "";
-    questionInput.style.height = "";
-    questionInput.style.overflowY = "hidden";
-}
-
-questionInput.addEventListener("input", function() {
-    autoResizeTextarea();
+function resetTextarea() { questionInput.value = ""; questionInput.style.height = ""; questionInput.style.overflowY = "hidden"; }
+questionInput.addEventListener("input", autoResizeTextarea);
+questionInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); handleSend(); }
 });
 
-/* Enter/Return adds newline & grows box. Send via Send button or Ctrl+Enter / Cmd+Enter */
-questionInput.addEventListener("keydown", function(e) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        handleSend();
-    }
-});
-
-function escapeHTML(text) {
-    const div = document.createElement("div");
-    div.innerText = text || "";
-    return div.innerHTML;
-}
-
-function getLocalResetTime() {
-    const now = new Date();
-    const utcReset = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0));
-    const timeStr = utcReset.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", hour12: true });
-    const localToday = new Date();
-    const dayLabel = (utcReset.getDate() === localToday.getDate()) ? "today" : "tomorrow";
-    return `${timeStr} ${dayLabel}`;
-}
-
-function renderMath(element) {
+function escapeHTML(t) { const d = document.createElement("div"); d.innerText = t || ""; return d.innerHTML; }
+function renderMath(el) {
     if (window.renderMathInElement) {
-        try {
-            renderMathInElement(element, {
-                delimiters: [
-                    { left: "$$", right: "$$", display: true },
-                    { left: "$", right: "$", display: false },
-                    { left: "\\(", right: "\\)", display: false },
-                    { left: "\\[", right: "\\]", display: true }
-                ],
-                throwOnError: false
-            });
-        } catch (error) {}
+        try { renderMathInElement(el, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], throwOnError: false }); } catch (e) {}
     }
 }
-
-function processCodeBlocks(element) {
-    if (!element) return;
-    element.querySelectorAll("pre").forEach(function(pre) {
+function processCodeBlocks(el) {
+    if (!el) return;
+    el.querySelectorAll("pre").forEach(pre => {
         if (pre.closest(".code-container")) return;
         const code = pre.querySelector("code");
-        const codeText = code ? code.innerText : pre.innerText;
-        let language = "code";
-        if (code && code.className) {
-            const match = code.className.match(/language-(\w+)/);
-            if (match) language = match[1];
-        }
         const container = document.createElement("div");
         container.className = "code-container";
         const header = document.createElement("div");
         header.className = "code-header";
-        const label = document.createElement("span");
-        label.innerText = language;
-        const copyBtn = document.createElement("button");
-        copyBtn.className = "copy-code-btn";
-        copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy';
-        copyBtn.onclick = async function() {
-            try {
-                await navigator.clipboard.writeText(codeText.trim());
-                copyBtn.innerHTML = '<i class="fa-solid fa-check"></i> Copied';
-                setTimeout(function() {
-                    copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy';
-                }, 1800);
-            } catch (error) {}
-        };
-        header.appendChild(label);
-        header.appendChild(copyBtn);
+        header.innerHTML = `<span>${(code && code.className.match(/language-(\w+)/)?.[1]) || "code"}</span>`;
+        const btn = document.createElement("button");
+        btn.className = "copy-code-btn";
+        btn.innerText = "Copy";
+        btn.onclick = async () => { await navigator.clipboard.writeText((code ? code.innerText : pre.innerText).trim()); btn.innerText = "Copied"; };
+        header.appendChild(btn);
         pre.parentNode.insertBefore(container, pre);
         container.appendChild(header);
         container.appendChild(pre);
-        if (window.hljs && code) {
-            try { hljs.highlightElement(code); } catch (error) {}
-        }
+        if (window.hljs && code) try { hljs.highlightElement(code); } catch (e) {}
     });
 }
 
-/* ============================================================
-   INPUT LOCK
-============================================================ */
 function disableInputs() {
     document.getElementById("sendBtn").disabled = true;
-    document.getElementById("question").disabled = true;
-    document.getElementById("question").placeholder = "Daily limit reached. Come back tomorrow!";
-    document.getElementById("sendBtn").innerHTML = '<i class="fa-solid fa-lock"></i>';
+    questionInput.disabled = true;
     globalLimitLocked = true;
-    localStorage.setItem("zenthor_limit_locked", "true");
-    localStorage.setItem("zenthor_lock_date", new Date().toDateString());
 }
 function enableInputs() {
     document.getElementById("sendBtn").disabled = false;
-    document.getElementById("question").disabled = false;
-    document.getElementById("question").placeholder = "Ask Zenthor...";
-    document.getElementById("sendBtn").innerHTML = '<i class="fa-solid fa-arrow-up"></i>';
+    questionInput.disabled = false;
     globalLimitLocked = false;
-    localStorage.setItem("zenthor_limit_locked", "false");
-    localStorage.removeItem("zenthor_lock_date");
 }
 
-/* ============================================================
-   SESSIONS
-============================================================ */
 function prepareNewChat() {
     currentSessionId = null;
     localStorage.removeItem("zenthor_current_session_id");
     chatBox.innerHTML = DEFAULT_WELCOME;
-    if (globalLimitLocked) { disableInputs(); } else { enableInputs(); }
     resetTextarea();
     renderSidebarHistory();
     mobileSidebarCheck();
-    questionInput.focus();
 }
-
 function loadSession(id) {
     if (!allSessions[id]) return;
     currentSessionId = id;
-    localStorage.setItem("zenthor_current_session_id", currentSessionId);
+    localStorage.setItem("zenthor_current_session_id", id);
     chatBox.innerHTML = allSessions[id].html || DEFAULT_WELCOME;
-    if (globalLimitLocked) { disableInputs(); } else { enableInputs(); }
-    chatBox.querySelectorAll(".bubble").forEach(function(bubble) {
-        renderMath(bubble);
-        processCodeBlocks(bubble);
-    });
+    chatBox.querySelectorAll(".bubble").forEach(b => { renderMath(b); processCodeBlocks(b); });
     chatBox.scrollTop = chatBox.scrollHeight;
     renderSidebarHistory();
     mobileSidebarCheck();
 }
-
-async function deleteSession(event, id) {
-    if (event) event.stopPropagation();
-    if (!allSessions[id]) return;
-    if (!confirm("Delete this chat?")) return;
+async function deleteSession(e, id) {
+    if (e) e.stopPropagation();
+    if (!allSessions[id] || !confirm("Delete this chat?")) return;
     delete allSessions[id];
     await deleteSessionFromDB(id);
-    const keys = Object.keys(allSessions);
-    if (currentSessionId === id) {
-        if (keys.length) {
-            keys.sort(function(a, b) { return (allSessions[b].updatedAt || 0) - (allSessions[a].updatedAt || 0); });
-            currentSessionId = keys[0];
-            loadSession(currentSessionId);
-        } else {
-            prepareNewChat();
-        }
-    } else {
-        renderSidebarHistory();
-    }
+    if (currentSessionId === id) prepareNewChat(); else renderSidebarHistory();
 }
-
-function togglePin(event, id) {
-    if (event) event.stopPropagation();
-    if (allSessions[id]) {
-        allSessions[id].isPinned = !allSessions[id].isPinned;
-        saveSession(allSessions[id]);
-        renderSidebarHistory();
-    }
+function togglePin(e, id) {
+    if (e) e.stopPropagation();
+    if (!allSessions[id]) return;
+    allSessions[id].isPinned = !allSessions[id].isPinned;
+    saveSession(allSessions[id]);
+    renderSidebarHistory();
 }
-
 function renameSession(id) {
     if (!allSessions[id]) return;
-    const oldTitle = allSessions[id].title || "New Chat";
-    const newTitle = prompt("Rename chat:", oldTitle);
-    if (newTitle === null) return;
-    const cleanTitle = newTitle.trim();
-    if (!cleanTitle) return;
-    allSessions[id].title = cleanTitle.substring(0, 80);
+    const t = prompt("Rename chat:", allSessions[id].title || "New Chat");
+    if (!t || !t.trim()) return;
+    allSessions[id].title = t.trim().slice(0, 80);
     saveSession(allSessions[id]);
     renderSidebarHistory();
 }
 
-/* ============================================================
-   SIDEBAR HISTORY
-============================================================ */
 function renderSidebarHistory() {
     historyList.innerHTML = "";
-    let keys = Object.keys(allSessions).sort(function(a, b) {
-        return (allSessions[b].updatedAt || 0) - (allSessions[a].updatedAt || 0);
-    });
-
-    if (currentSearchQuery) {
-        keys = keys.filter(function(id) {
-            const title = (allSessions[id].title || "New Chat").toLowerCase();
-            return title.includes(currentSearchQuery);
-        });
-    }
-
-    const pinned = keys.filter(function(id) { return allSessions[id].isPinned; });
-    const recent = keys.filter(function(id) { return !allSessions[id].isPinned; });
-
-    if (pinned.length) {
-        historyList.innerHTML += `<div class="history-label">Pinned</div>`;
-        pinned.forEach(function(id) { renderHistoryItem(id); });
-    }
-    if (recent.length) {
-        historyList.innerHTML += `<div class="history-label">${currentSearchQuery ? "Search Results" : "Recent Chats"}</div>`;
-        recent.forEach(function(id) { renderHistoryItem(id); });
-    }
-    if (keys.length === 0 && currentSearchQuery) {
-        historyList.innerHTML += `<div class="text-center text-muted small mt-3">No chats found.</div>`;
-    }
+    let keys = Object.keys(allSessions).sort((a, b) => (allSessions[b].updatedAt || 0) - (allSessions[a].updatedAt || 0));
+    if (currentSearchQuery) keys = keys.filter(id => (allSessions[id].title || "New Chat").toLowerCase().includes(currentSearchQuery));
+    const pinned = keys.filter(id => allSessions[id].isPinned);
+    const recent = keys.filter(id => !allSessions[id].isPinned);
+    if (pinned.length) { historyList.innerHTML += `<div class="history-label">Pinned</div>`; pinned.forEach(renderHistoryItem); }
+    if (recent.length) { historyList.innerHTML += `<div class="history-label">Recent Chats</div>`; recent.forEach(renderHistoryItem); }
 }
-
 function renderHistoryItem(id) {
-    const session = allSessions[id];
-    const active = id === currentSessionId ? "active" : "";
+    const s = allSessions[id];
     const item = document.createElement("div");
-    item.className = "history-item " + active;
-    item.dataset.id = id;
-    item.innerHTML = `
-        <div class="history-title">
-            <i class="fa-regular fa-message"></i>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHTML(session.title || "New Chat")}</span>
-            ${session.isPinned ? '<i class="fa-solid fa-thumbtack pinned-icon"></i>' : ""}
-        </div>
-    `;
-    item.addEventListener("click", function() { loadSession(id); });
-    item.addEventListener("contextmenu", function(e) { e.preventDefault(); showContextMenu(e.clientX, e.clientY, id); });
-    item.addEventListener("touchstart", function(e) {
-        const touch = e.touches[0];
-        longPressTimer = setTimeout(function() { showContextMenu(touch.clientX, touch.clientY, id); }, 600);
-    }, { passive: true });
-    item.addEventListener("touchend", function() { clearTimeout(longPressTimer); });
-    item.addEventListener("touchmove", function() { clearTimeout(longPressTimer); });
+    item.className = "history-item " + (id === currentSessionId ? "active" : "");
+    item.innerHTML = `<div class="history-title"><i class="fa-regular fa-message"></i><span>${escapeHTML(s.title || "New Chat")}</span>${s.isPinned ? '<i class="fa-solid fa-thumbtack pinned-icon"></i>' : ""}</div>`;
+    item.onclick = () => loadSession(id);
+    item.oncontextmenu = (e) => { e.preventDefault(); showContextMenu(e.clientX, e.clientY, id); };
     historyList.appendChild(item);
 }
-
-/* ============================================================
-   CONTEXT MENU
-============================================================ */
 function showContextMenu(x, y, id) {
     contextSessionId = id;
     const menu = document.getElementById("chatContextMenu");
-    const pinText = document.getElementById("contextPinText");
-    pinText.innerText = allSessions[id] && allSessions[id].isPinned ? "Unpin" : "Pin";
+    document.getElementById("contextPinText").innerText = allSessions[id]?.isPinned ? "Unpin" : "Pin";
     menu.classList.add("show");
-    const width = 190, height = 140;
-    const safeX = Math.min(x, window.innerWidth - width - 10);
-    const safeY = Math.min(y, window.innerHeight - height - 10);
-    menu.style.left = Math.max(10, safeX) + "px";
-    menu.style.top = Math.max(10, safeY) + "px";
+    menu.style.left = Math.min(x, window.innerWidth - 200) + "px";
+    menu.style.top = Math.min(y, window.innerHeight - 150) + "px";
 }
-function hideContextMenu() {
-    document.getElementById("chatContextMenu").classList.remove("show");
-    contextSessionId = null;
-}
-document.addEventListener("click", function(e) {
-    const menu = document.getElementById("chatContextMenu");
-    if (!menu.contains(e.target)) hideContextMenu();
-});
+function hideContextMenu() { document.getElementById("chatContextMenu").classList.remove("show"); contextSessionId = null; }
+document.addEventListener("click", (e) => { if (!document.getElementById("chatContextMenu").contains(e.target)) hideContextMenu(); });
 function contextPin() { if (contextSessionId) togglePin(null, contextSessionId); hideContextMenu(); }
 function contextRename() { if (contextSessionId) renameSession(contextSessionId); hideContextMenu(); }
 function contextDelete() { if (contextSessionId) deleteSession(null, contextSessionId); hideContextMenu(); }
 
-/* ============================================================
-   ATTACH MENU
-============================================================ */
-function toggleAttachMenu(e) {
-    e.stopPropagation();
-    attachMenu.classList.toggle("show");
-}
-document.addEventListener("click", function(e) {
-    if (attachMenu.classList.contains("show") && !attachMenu.contains(e.target) && !e.target.closest(".plus-btn")) {
-        attachMenu.classList.remove("show");
-    }
-});
+function toggleAttachMenu(e) { e.stopPropagation(); attachMenu.classList.toggle("show"); }
+document.addEventListener("click", (e) => { if (!attachMenu.contains(e.target) && !e.target.closest(".plus-btn")) attachMenu.classList.remove("show"); });
 function triggerCamera() { attachMenu.classList.remove("show"); document.getElementById("cameraInput").click(); }
 function triggerGallery() { attachMenu.classList.remove("show"); document.getElementById("galleryInput").click(); }
 function triggerPDF() { attachMenu.classList.remove("show"); document.getElementById("pdfInput").click(); }
 
-/* ============================================================
-   FILE HANDLING
-============================================================ */
 function fileToDataURL(file) {
-    return new Promise(function(resolve, reject) {
-        const reader = new FileReader();
-        reader.onload = function() { resolve(reader.result); };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+    return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
     });
 }
 async function handleFileSelect(input) {
     if (!input.files || !input.files[0]) return;
     selectedFile = input.files[0];
-    try { selectedFileDataURL = await fileToDataURL(selectedFile); } catch (error) { selectedFileDataURL = null; }
-    const previewArea = document.getElementById("filePreviewArea");
-    const imageThumb = document.getElementById("previewImgThumb");
-    const pdfThumb = document.getElementById("pdfPreviewThumb");
+    try { selectedFileDataURL = await fileToDataURL(selectedFile); } catch (e) { selectedFileDataURL = null; }
+    const area = document.getElementById("filePreviewArea");
+    const img = document.getElementById("previewImgThumb");
+    const pdf = document.getElementById("pdfPreviewThumb");
     if (selectedFile.type === "application/pdf") {
-        imageThumb.style.display = "none";
-        pdfThumb.style.display = "inline-block";
+        img.style.display = "none"; pdf.style.display = "inline-block";
         document.getElementById("pdfFileName").innerText = selectedFile.name;
     } else {
-        pdfThumb.style.display = "none";
-        imageThumb.style.display = "block";
-        imageThumb.src = selectedFileDataURL || URL.createObjectURL(selectedFile);
+        pdf.style.display = "none"; img.style.display = "block";
+        img.src = selectedFileDataURL || URL.createObjectURL(selectedFile);
     }
-    previewArea.style.display = "block";
+    area.style.display = "block";
 }
 function clearSelectedFile() {
-    selectedFile = null;
-    selectedFileDataURL = null;
-    document.getElementById("galleryInput").value = "";
-    document.getElementById("cameraInput").value = "";
-    document.getElementById("pdfInput").value = "";
+    selectedFile = null; selectedFileDataURL = null;
+    ["galleryInput", "cameraInput", "pdfInput"].forEach(id => document.getElementById(id).value = "");
     document.getElementById("filePreviewArea").style.display = "none";
-    document.getElementById("previewImgThumb").src = "";
 }
 
-/* ============================================================
-   VOICE RECORDING
-============================================================ */
-let mediaRecorder = null;
-let audioChunks = [];
-let isRecording = false;
-
-async function toggleVoiceRecording() {
-    if (isRecording) { stopRecording(); } else { startRecording(); }
-}
+let mediaRecorder = null, audioChunks = [], isRecording = false;
+async function toggleVoiceRecording() { isRecording ? stopRecording() : startRecording(); }
 async function startRecording() {
     try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaRecorder = createCompatibleRecorder(stream);
-        if (!mediaRecorder) {
-            stream.getTracks().forEach(function(track) { track.stop(); });
-            alert("Audio recording is not supported on this browser.");
-            return;
-        }
+        mediaRecorder = new MediaRecorder(stream);
         audioChunks = [];
-        mediaRecorder.ondataavailable = function(event) {
-            if (event.data.size > 0) audioChunks.push(event.data);
+        mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+        mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach(t => t.stop());
+            const fd = new FormData();
+            fd.append("audio", new Blob(audioChunks, { type: "audio/webm" }), "audio.webm");
+            const r = await fetch("/api/transcribe", { method: "POST", body: fd });
+            const d = await r.json();
+            if (d.status === "success" && d.text) { questionInput.value = d.text; autoResizeTextarea(); }
+            questionInput.placeholder = "Ask Zenthor...";
         };
-        mediaRecorder.onstop = async function() {
-            const mimeType = mediaRecorder.mimeType || "audio/webm";
-            const blob = new Blob(audioChunks, { type: mimeType });
-            stream.getTracks().forEach(function(track) { track.stop(); });
-            await transcribeAudio(blob);
-        };
-        mediaRecorder.start();
-        isRecording = true;
-        micBtn.classList.add("recording");
-        questionInput.placeholder = "Recording... tap microphone to stop";
-    } catch (error) {
-        alert("Microphone permission denied or unavailable.");
-    }
+        mediaRecorder.start(); isRecording = true; micBtn.classList.add("recording");
+    } catch (e) { alert("Microphone unavailable."); }
 }
-function createCompatibleRecorder(stream) {
-    if (!window.MediaRecorder) return null;
-    const types = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/aac"];
-    for (const type of types) {
-        try {
-            if (MediaRecorder.isTypeSupported(type)) {
-                return new MediaRecorder(stream, { mimeType: type });
-            }
-        } catch (error) {}
-    }
-    try { return new MediaRecorder(stream); } catch (error) { return null; }
-}
-function stopRecording() {
-    if (mediaRecorder && isRecording) {
-        mediaRecorder.stop();
-        isRecording = false;
-        micBtn.classList.remove("recording");
-        questionInput.placeholder = "Processing voice...";
-    }
-}
-async function transcribeAudio(blob) {
-    const formData = new FormData();
-    formData.append("audio", blob, "audio/webm");
-    try {
-        const response = await fetch("/api/transcribe", { method: "POST", body: formData });
-        const data = await response.json();
-        if (data.status === "success" && data.text) {
-            questionInput.value = data.text;
-            autoResizeTextarea();
-        } else {
-            alert(data.message || "Voice recognition failed.");
-        }
-    } catch (error) {
-        alert("Could not connect to voice service.");
-    } finally {
-        questionInput.placeholder = "Ask Zenthor...";
-    }
-}
+function stopRecording() { if (mediaRecorder && isRecording) { mediaRecorder.stop(); isRecording = false; micBtn.classList.remove("recording"); } }
 
-/* ============================================================
-   SEND MESSAGE
-============================================================ */
-function handleSend() {
-    const text = questionInput.value.trim();
-    if (!text && !selectedFile) return;
-    document.getElementById("chatForm").dispatchEvent(new Event("submit"));
-}
+function handleSend() { if (questionInput.value.trim() || selectedFile) document.getElementById("chatForm").dispatchEvent(new Event("submit")); }
 
-document.getElementById("chatForm").addEventListener("submit", async function(e) {
+document.getElementById("chatForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const question = questionInput.value.trim();
     if (!question && !selectedFile) return;
 
     if (!currentSessionId) {
-        currentSessionId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 9);
-        allSessions[currentSessionId] = {
-            id: currentSessionId,
-            title: "New Chat",
-            html: DEFAULT_WELCOME,
-            isPinned: false,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-        };
+        currentSessionId = "session_" + Date.now() + "_" + Math.random().toString(36).slice(2, 9);
+        allSessions[currentSessionId] = { id: currentSessionId, title: "New Chat", html: DEFAULT_WELCOME, isPinned: false, createdAt: Date.now(), updatedAt: Date.now() };
         localStorage.setItem("zenthor_current_session_id", currentSessionId);
         await saveSession(allSessions[currentSessionId]);
         renderSidebarHistory();
     }
 
-    const welcomeEl = document.getElementById("welcomeScreen");
-    if (welcomeEl) chatBox.innerHTML = "";
-
-    const sendBtn = document.getElementById("sendBtn");
+    if (document.getElementById("welcomeScreen")) chatBox.innerHTML = "";
     const messageSessionId = currentSessionId;
+    const sendBtn = document.getElementById("sendBtn");
 
-    let userHTML = "";
-    if (question) {
-        userHTML += `${escapeHTML(question).replace(/\n/g, "<br>")}`;
-    }
+    let userHTML = question ? escapeHTML(question).replace(/\n/g, "<br>") : "";
     if (selectedFile) {
-        if (selectedFile.type === "application/pdf") {
-            userHTML = `<div class="pdf-badge"><i class="fa-solid fa-file-pdf"></i> ${escapeHTML(selectedFile.name)}</div>` + (userHTML ? "<br>" + userHTML : "");
-        } else {
-            const imageSrc = selectedFileDataURL || URL.createObjectURL(selectedFile);
-            userHTML = `<img src="${imageSrc}" class="uploaded-img-preview" alt="Uploaded image">` + (userHTML ? "<br>" + userHTML : "");
-        }
+        const badge = selectedFile.type === "application/pdf"
+            ? `<div class="pdf-badge"><i class="fa-solid fa-file-pdf"></i> ${escapeHTML(selectedFile.name)}</div>`
+            : `<img src="${selectedFileDataURL || URL.createObjectURL(selectedFile)}" class="uploaded-img-preview" alt="Uploaded image">`;
+        userHTML = badge + (userHTML ? "<br>" + userHTML : "");
     }
     chatBox.innerHTML += `<div class="message user"><div class="bubble">${userHTML}</div></div>`;
 
     const formData = new FormData();
     formData.append("question", question);
     formData.append("session_id", messageSessionId);
+    formData.append("user_id", ZENTHOR_USER_ID);
     if (selectedFile) formData.append("file", selectedFile);
 
-    const shouldGenerateTitle = allSessions[messageSessionId] && allSessions[messageSessionId].title === "New Chat";
-    const titleQuestion = question || (selectedFile ? "Image or document analysis" : "");
-
-    resetTextarea();
-    clearSelectedFile();
-    sendBtn.disabled = true;
-    chatBox.scrollTop = chatBox.scrollHeight;
+    const shouldTitle = allSessions[messageSessionId]?.title === "New Chat";
+    const titlePrompt = question || (selectedFile ? selectedFile.name : "");
+    resetTextarea(); clearSelectedFile(); sendBtn.disabled = true; chatBox.scrollTop = chatBox.scrollHeight;
 
     const loadingId = "loading-" + Date.now();
-    chatBox.innerHTML += `
-        <div class="message ai" id="${loadingId}">
-            <div class="bubble">
-                <div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div>
-                <div class="text-secondary"><i class="fa-solid fa-circle-notch fa-spin me-2"></i>Thinking...</div>
-            </div>
-        </div>
-    `;
+    chatBox.innerHTML += `<div class="message ai" id="${loadingId}"><div class="bubble"><div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>Thinking...</div></div></div>`;
     chatBox.scrollTop = chatBox.scrollHeight;
 
     try {
-        const response = await fetch("/api/chat", { method: "POST", body: formData });
-        const data = await response.json();
+        const res = await fetch("/api/chat", { method: "POST", body: formData });
+        const data = await res.json();
         const loading = document.getElementById(loadingId);
-
         if (data.status === "success") {
-            let content = data.response || "";
-            try { content = marked.parse(content); } catch (error) { content = escapeHTML(data.response).replace(/\n/g, "<br>"); }
+            const html = window.marked ? marked.parse(data.response || "") : escapeHTML(data.response || "");
             if (loading) {
                 const bubble = loading.querySelector(".bubble");
-                bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${content}</div>`;
-                processCodeBlocks(bubble);
-                renderMath(bubble);
+                bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${html}</div>`;
+                processCodeBlocks(bubble); renderMath(bubble);
             }
             if (allSessions[messageSessionId]) {
                 allSessions[messageSessionId].html = chatBox.innerHTML;
                 allSessions[messageSessionId].updatedAt = Date.now();
                 await saveSession(allSessions[messageSessionId]);
             }
-            if (shouldGenerateTitle && titleQuestion) {
-                generateTitle(titleQuestion, messageSessionId);
-            }
+            if (shouldTitle && titlePrompt) generateTitle(titlePrompt, messageSessionId);
         } else {
-            if (loading) {
-                const bubble = loading.querySelector(".bubble");
-                const isLimitError = data.is_limit_error === true || (data.message && (data.message.includes("limit") || data.message.includes("reached")));
-                if (isLimitError) {
-                    bubble.innerHTML = `
-                        <div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div>
-                        <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 12px; padding: 15px; color: var(--text-color); text-align: center;">
-                            <div style="font-size: 24px; margin-bottom: 4px;">⏳</div>
-                            <strong style="font-size: 15px;">Daily Limit Reached</strong>
-                            <p style="margin: 6px 0 4px 0; font-size: 13.5px; color: var(--text-muted);">
-                                ${escapeHTML(data.message || "You have used all your free questions for today.")}
-                            </p>
-                            <small style="font-size: 12px; color: var(--text-muted);">🔄 Resets at <b>${getLocalResetTime()}</b></small>
-                        </div>
-                    `;
-                    disableInputs();
-                } else {
-                    bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${escapeHTML(data.message || "Something went wrong. Please try again.")}</div>`;
-                }
-            }
+            if (data.is_limit_error) disableInputs();
+            if (loading) loading.querySelector(".bubble").innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${escapeHTML(data.message || "Error")}</div>`;
         }
-    } catch (error) {
+    } catch (err) {
         const loading = document.getElementById(loadingId);
-        if (loading) {
-            const bubble = loading.querySelector(".bubble");
-            bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>Sorry, I couldn't connect to the server. Please try again in a moment.</div>`;
-        }
+        if (loading) loading.querySelector(".bubble").innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>Connection error.</div>`;
     } finally {
         sendBtn.disabled = false;
         chatBox.scrollTop = chatBox.scrollHeight;
@@ -1628,33 +777,93 @@ document.getElementById("chatForm").addEventListener("submit", async function(e)
 });
 
 async function generateTitle(prompt, sessionId) {
-    if (!prompt || !prompt.trim() || !sessionId) return;
     try {
-        const formData = new FormData();
-        formData.append("prompt", prompt.trim());
-        formData.append("session_id", sessionId);
-        const response = await fetch("/api/generate-title", { method: "POST", body: formData });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (data.status !== "success" || !data.title || !allSessions[sessionId]) return;
-        let title = String(data.title).trim().replace(/^["'“”‘’]+/, "").replace(/["'“”‘’]+$/, "").trim();
-        title = title.replace(/\s+/g, " ").trim();
-        if (title.length > 60) title = title.substring(0, 60).trim();
-        if (!title) return;
-        if (allSessions[sessionId].title !== "New Chat") return;
-        allSessions[sessionId].title = title;
-        allSessions[sessionId].updatedAt = Date.now();
-        await saveSession(allSessions[sessionId]);
-        renderSidebarHistory();
-    } catch (error) {}
+        const fd = new FormData();
+        fd.append("prompt", prompt);
+        const r = await fetch("/api/generate-title", { method: "POST", body: fd });
+        const d = await r.json();
+        if (d.status === "success" && d.title && allSessions[sessionId]?.title === "New Chat") {
+            allSessions[sessionId].title = d.title.slice(0, 60);
+            await saveSession(allSessions[sessionId]);
+            renderSidebarHistory();
+        }
+    } catch (e) {}
 }
 
-document.addEventListener("keydown", function(e) {
-    if (e.key === "Escape") {
-        hideContextMenu();
-        attachMenu.classList.remove("show");
+// Browser notification -> open exact chat -> inspect update
+const _shownNotifIds = new Set(JSON.parse(localStorage.getItem("zenthor_shown_notifs") || "[]"));
+
+async function requestNotifyPermissionOnce() {
+    if ("Notification" in window && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch (e) {}
     }
-});
+}
+
+async function openNotifInItsChat(notif) {
+    if (notif.session_id && allSessions[notif.session_id]) {
+        loadSession(notif.session_id);
+    } else if (notif.session_id) {
+        currentSessionId = notif.session_id;
+        localStorage.setItem("zenthor_current_session_id", currentSessionId);
+        chatBox.innerHTML = "";
+    }
+    if (document.getElementById("welcomeScreen")) chatBox.innerHTML = "";
+
+    const loadingId = "notif-loading-" + Date.now();
+    chatBox.innerHTML += `<div class="message ai" id="${loadingId}"><div class="bubble"><div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>Checking update...</div></div></div>`;
+    chatBox.scrollTop = chatBox.scrollHeight;
+
+    try {
+        const r = await fetch(`/api/notifications/${encodeURIComponent(notif.id)}/inspect`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_id: ZENTHOR_USER_ID })
+        });
+        const d = await r.json();
+        const el = document.getElementById(loadingId);
+        if (el) {
+            const bubble = el.querySelector(".bubble");
+            const text = d.status === "success" ? (d.response || "") : (d.message || "Could not load update.");
+            const rendered = window.marked ? marked.parse(text) : escapeHTML(text).replace(/\n/g, "<br>");
+            bubble.innerHTML = `<div class="ai-header"><i class="fa-solid fa-bolt"></i> Zenthor</div><div>${rendered}</div>`;
+            processCodeBlocks(bubble); renderMath(bubble);
+        }
+        const sid = (d && d.session_id) || notif.session_id || currentSessionId;
+        if (sid) {
+            allSessions[sid] = {
+                ...(allSessions[sid] || { id: sid, title: notif.title || "Watch Update", isPinned: false, createdAt: Date.now() }),
+                html: chatBox.innerHTML,
+                updatedAt: Date.now()
+            };
+            currentSessionId = sid;
+            localStorage.setItem("zenthor_current_session_id", sid);
+            await saveSession(allSessions[sid]);
+            renderSidebarHistory();
+        }
+    } catch (e) {}
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+async function pollLatestNotification() {
+    try {
+        const r = await fetch(`/api/notifications/latest?user_id=${encodeURIComponent(ZENTHOR_USER_ID)}`);
+        const d = await r.json();
+        const notif = d && d.notification;
+        if (!notif || _shownNotifIds.has(notif.id)) return;
+        _shownNotifIds.add(notif.id);
+        localStorage.setItem("zenthor_shown_notifs", JSON.stringify([..._shownNotifIds].slice(-100)));
+
+        if ("Notification" in window && Notification.permission === "granted") {
+            const n = new Notification(notif.title || "New Update", { body: notif.summary || "Tap to open Zenthor." });
+            n.onclick = () => { window.focus(); openNotifInItsChat(notif); n.close(); };
+        } else {
+            openNotifInItsChat(notif);
+        }
+    } catch (e) {}
+}
+
+document.addEventListener("click", requestNotifyPermissionOnce, { once: true });
+setInterval(pollLatestNotification, 30000);
 </script>
 </body>
 </html>
